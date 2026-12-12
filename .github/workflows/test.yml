@@ -13,15 +13,17 @@ jobs:
     # Windows runs the PowerShell parse and injection checks on every generated
     # script; macOS and Linux run everything that needs no interpreter. (The
     # AppleScript compile checks need Outlook installed, so they skip in CI.)
+    # Each runs on Node 24, the oldest that engines allows, and on Node 26.
     strategy:
       fail-fast: false
       matrix:
         os: [ windows-latest, macos-latest, ubuntu-latest ]
+        node: [ 24, 26 ]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
       - run: npm install
       - run: npm test
