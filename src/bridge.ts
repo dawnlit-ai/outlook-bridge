@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { windowsBackend } from './windows';
 import { macBackend } from './mac';
+import { GMAIL_OPERATIONS, type GmailAccess, gmailBackend } from './gmail';
 import type { Backend, Disposition } from './backend';
 import {
     count,
@@ -31,7 +32,13 @@ import { composeEmailHtml, composeReplyHtml, placeSignature, resolveSignatureHtm
 import { accountSearchOrder, bestMatch, daysBackFor, requireDescribed, subjectPrefilter } from './shared/locate';
 import { buildBounceReport } from './shared/bounceReport';
 import { deleteMailResult, folderOption, splitQuotedOriginal } from './mail';
-import { AbortedError, InvalidRequestError, NotFoundError, UnsupportedPlatformError } from './errors';
+import {
+    AbortedError,
+    InvalidRequestError,
+    NotFoundError,
+    NotImplementedError,
+    UnsupportedPlatformError
+} from './errors';
 import {
     attachmentDestination,
     type BridgeOptions,
@@ -557,8 +564,10 @@ export interface OutlookBridgeInstance extends OutlookBridge {
     withOptions(options: BridgeOptions): OutlookBridgeInstance;
 }
 
-function capabilityMap(backend: Backend | null): CapabilityMap {
-    return Object.freeze(Object.fromEntries(OPERATIONS.map(name => [name, backend !== null]))) as CapabilityMap;
+function capabilityMap(backend: Backend | null, supported: readonly BridgeCapability[] = OPERATIONS): CapabilityMap {
+    return Object.freeze(Object.fromEntries(
+        OPERATIONS.map(name => [name, backend !== null && supported.includes(name)]),
+    )) as CapabilityMap;
 }
 
 type AnyOperation = (...args: unknown[]) => Promise<unknown>;
@@ -570,17 +579,30 @@ type AnyOperation = (...args: unknown[]) => Promise<unknown>;
  * in place around each call rather than passed into it: `withConfig` scopes it
  * to the call's whole async subtree, which is why two bridges with different
  * settings can run concurrently without seeing each other's.
+ *
+ * `supported` is for a backend that does only some of the operations: the rest
+ * reject as NOT_IMPLEMENTED without reaching it.
  */
-export function createBridge(backend: Backend | null, config: ResolvedConfig): OutlookBridgeInstance {
+export function createBridge(
+    backend: Backend | null,
+    config: ResolvedConfig,
+    supported: readonly BridgeCapability[] = OPERATIONS,
+): OutlookBridgeInstance {
     const operations = createOperations(backend) as unknown as Record<BridgeCapability, AnyOperation>;
-    const map = capabilityMap(backend);
+    const map = capabilityMap(backend, supported);
     const instance: Record<string, unknown> = {
         options: Object.freeze({ ...config }),
         capabilities: () => map,
         supports: (operation: BridgeCapability) => map[operation] === true,
-        withOptions: (options: BridgeOptions) => createBridge(backend, mergeOptions(config, options)),
+        withOptions: (options: BridgeOptions) => createBridge(backend, mergeOptions(config, options), supported),
     };
     for (const name of OPERATIONS) {
+        if (!supported.includes(name)) {
+            instance[name] = async () => {
+                throw new NotImplementedError(name, 'gmail', `${name} is not available for a Gmail mailbox, which can only be read.`);
+            };
+            continue;
+        }
         instance[name] = (...args: unknown[]) => withConfig(config, () => operations[name](...args));
     }
     return instance as unknown as OutlookBridgeInstance;
@@ -598,6 +620,26 @@ export function createBridge(backend: Backend | null, config: ResolvedConfig): O
  */
 export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeInstance {
     return createBridge(PLATFORM_BACKEND, mergeOptions(getGlobalConfig(), options));
+}
+
+/**
+ * A bridge to Gmail mailboxes through Google's API, with no Outlook involved:
+ * the same reading operations, the same results, on any platform. Labels are
+ * presented as Outlook's folders. Read-only: whatever would send, file or delete
+ * rejects as NOT_IMPLEMENTED, and `capabilities()` says which those are.
+ *
+ * ```ts
+ * const gmail = createGmailBridge({
+ *     accounts: () => ['me@example.com'],
+ *     accessToken: account => tokenFor(account),
+ * });
+ * const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
+ * ```
+ */
+export function createGmailBridge(access: GmailAccess, options: BridgeOptions = {}): OutlookBridgeInstance {
+    // The backend has only the methods GMAIL_OPERATIONS reach; createBridge
+    // refuses every other operation before it would call one that isn't there.
+    return createBridge(gmailBackend(access) as Backend, mergeOptions(getGlobalConfig(), options), GMAIL_OPERATIONS);
 }
 
 const PLATFORM_CAPABILITIES = capabilityMap(PLATFORM_BACKEND);

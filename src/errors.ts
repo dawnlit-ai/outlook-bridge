@@ -14,8 +14,9 @@
  * - `ACCOUNT_NOT_FOUND` — no mailbox in the Outlook profile matches the address.
  * - `NOT_FOUND` — a folder, email, attachment, template, signature or file didn't resolve.
  * - `INVALID_REQUEST` — the arguments can't produce a call.
- * - `PERMISSION_DENIED` — macOS privacy control kept the package from what it needed.
+ * - `PERMISSION_DENIED` — macOS privacy control, or Google, kept the package from what it needed.
  * - `SCRIPT_FAILED` — the automation script ran and failed.
+ * - `API_FAILED` — the Gmail API refused a request or couldn't be reached.
  * - `OUTPUT_TOO_LARGE` — the script printed more than `maxBufferBytes` and was killed.
  * - `TIMEOUT` — the run exceeded its time budget and was killed.
  * - `ABORTED` — the caller's AbortSignal fired.
@@ -28,12 +29,13 @@ export type OutlookErrorCode =
     | 'INVALID_REQUEST'
     | 'PERMISSION_DENIED'
     | 'SCRIPT_FAILED'
+    | 'API_FAILED'
     | 'OUTPUT_TOO_LARGE'
     | 'TIMEOUT'
     | 'ABORTED';
 
-/** The interpreter a script ran under. */
-export type ScriptRunner = 'powershell' | 'osascript';
+/** The interpreter a script ran under, or `gmail` for a request to the Gmail API. */
+export type ScriptRunner = 'powershell' | 'osascript' | 'gmail';
 
 /** What a NOT_FOUND error failed to find. */
 export type NotFoundKind = 'folder' | 'email' | 'attachment' | 'template' | 'signature' | 'file';
@@ -80,8 +82,8 @@ export class NotImplementedError extends OutlookError {
     readonly operation: string;
     readonly platform: string;
 
-    constructor(operation: string, platform: string) {
-        super('NOT_IMPLEMENTED', `${operation} is not implemented for Outlook on ${platform}.`);
+    constructor(operation: string, platform: string, message = `${operation} is not implemented for Outlook on ${platform}.`) {
+        super('NOT_IMPLEMENTED', message);
         this.operation = operation;
         this.platform = platform;
     }
@@ -118,6 +120,7 @@ export class InvalidRequestError extends OutlookError {
  * macOS privacy control kept the package from what it needed: on a Mac, Outlook's
  * profile, which is the only place a Microsoft 365 mailbox synced through
  * Microsoft's cloud is listed. The message names the app to grant access to.
+ * For a Gmail mailbox, Google refused the token: its message says why.
  */
 export class PermissionDeniedError extends OutlookError {
     constructor(message: string) {
@@ -155,6 +158,23 @@ export class ScriptError extends OutlookError {
         this.stderr = init.stderr;
         this.durationMs = init.durationMs;
         if (init.line !== undefined) this.line = init.line;
+    }
+}
+
+/** The Gmail API refused a request, or couldn't be reached. */
+export class GmailApiError extends OutlookError {
+    /** The HTTP status; 0 when no answer came. */
+    readonly status: number;
+    /** Google's own word for it, such as `rateLimitExceeded`; '' when it gave none. */
+    readonly reason: string;
+    /** What was asked for. Never holds the access token. */
+    readonly request: string;
+
+    constructor(init: { status: number; reason: string; request: string; message: string; cause?: unknown }) {
+        super('API_FAILED', init.message, { cause: init.cause });
+        this.status = init.status;
+        this.reason = init.reason;
+        this.request = init.request;
     }
 }
 

@@ -121,6 +121,35 @@ The same toolkit works on any HTML string: `composeTemplateBody`, `findTemplateM
 `replaceToken`, `removeTokenLine` (removes a token together with its table row or paragraph), `findTokens` and
 `findUnfilledTokens`.
 
+## Gmail
+
+A mailbox kept on Google can be read through the Gmail API instead, on any platform and with no Outlook installed, by
+the same operations with the same results. `createGmailBridge` takes the addresses signed in to and a token for each;
+signing in, and keeping what it gives, is the caller's:
+
+```ts
+import { createGmailBridge } from '@dawnlit/outlook-bridge';
+
+const gmail = createGmailBridge({
+    accounts: () => ['me@example.com'],
+    // `rejected` is a token Google has just refused: get another rather than the same one again.
+    accessToken: (account, rejected) => myTokens.get(account, { not: rejected }),
+});
+const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
+```
+
+- **It only reads.** The scope it needs is `gmail.readonly`. Working: `getOutlookAccounts`, `listInboxFolders`,
+  `readInboxEmails`, `searchInboxByFilter`, `readEmailBody`, `locateEmail`, `saveEmailAttachment` and
+  `saveEmailAttachments`. Every other operation rejects with `NOT_IMPLEMENTED`, and `gmail.supports(…)` says so first.
+- **Labels are folders.** One named `INBOX/Carriers/CMA` is `\\me@example.com\Inbox\Carriers\CMA`, and any other sits
+  beside the Inbox. Gmail's Sent, Drafts, Spam and Trash are the folders of those roles. An email with two labels is
+  returned once.
+- **Ids are Gmail's message ids.** They stay the same when an email is filed elsewhere. `storeId` is the mailbox's address.
+- **A search is exact, so it reads every subject in its window.** Gmail's own search matches whole words, and would miss
+  `Prealerts` for `*pre*alert*`. Google allows a user 6,000 quota units a minute: about 300 subjects, or 100 whole
+  emails. Requests are paced to stay within it, so a wide window over a busy Inbox takes minutes: narrow it with
+  `daysBack` or `includeFolders`, or raise `timeoutMs`.
+
 ## Configuration
 
 Every call generates a script and runs it under an interpreter. The settings are how long a run may take, how much it may
@@ -187,8 +216,9 @@ try {
 | `ACCOUNT_NOT_FOUND`    | `AccountNotFoundError`     | No mailbox in the profile matches the address. Carries `account`.                                                                                              |
 | `NOT_FOUND`            | `NotFoundError`            | A `folder`, `email`, `attachment`, `template`, `signature` or `file` didn't resolve. Carries `kind`.                                                           |
 | `INVALID_REQUEST`      | `InvalidRequestError`      | The arguments can't produce a call — a wrong type, a missing value, a template edited into an unusable state, or a mailbox that can be read but not sent from. |
-| `PERMISSION_DENIED`    | `PermissionDeniedError`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen. The message names the app to give Full Disk Access.                             |
+| `PERMISSION_DENIED`    | `PermissionDeniedError`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen. The message names the app to give Full Disk Access. For Gmail, Google refused.  |
 | `SCRIPT_FAILED`        | `ScriptError`              | The script ran and failed. Carries `script`, `line`, `stderr`, `runner`, `durationMs`.                                                                         |
+| `API_FAILED`           | `GmailApiError`            | The Gmail API refused a request or couldn't be reached. Carries `status`, `reason`, `request`.                                                                 |
 | `OUTPUT_TOO_LARGE`     | `OutputTooLargeError`      | The script printed more than `maxBufferBytes`.                                                                                                                 |
 | `TIMEOUT`              | `TimeoutError`             | The run exceeded its time budget and was killed. Carries `timeoutMs`.                                                                                          |
 | `ABORTED`              | `AbortedError`             | The caller's `AbortSignal` fired.                                                                                                                              |

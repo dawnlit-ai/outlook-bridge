@@ -39,6 +39,10 @@ export const {
 export { createOutlookBridge, capabilities, supports } from './bridge';
 export type { OutlookBridgeInstance } from './bridge';
 
+// The same reading operations over Gmail mailboxes, through Google's API.
+export { createGmailBridge } from './bridge';
+export type { GmailAccess } from './gmail';
+
 // Process-wide settings.
 export { configure } from './runtime';
 export type { BridgeOptions, BridgeDebugEvent, ResolvedConfig } from './runtime';
@@ -53,6 +57,7 @@ export {
     InvalidRequestError,
     PermissionDeniedError,
     ScriptError,
+    GmailApiError,
     OutputTooLargeError,
     TimeoutError,
     AbortedError,
