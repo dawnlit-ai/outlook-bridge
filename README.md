@@ -123,7 +123,7 @@ The same toolkit works on any HTML string: `composeTemplateBody`, `findTemplateM
 
 ## Gmail
 
-A mailbox kept on Google can be read through the Gmail API instead, on any platform and with no Outlook installed, by
+A mailbox kept on Google can be reached through the Gmail API instead, on any platform and with no Outlook installed, by
 the same operations with the same results. `createGmailBridge` takes the addresses signed in to and a token for each;
 signing in, and keeping what it gives, is the caller's:
 
@@ -134,16 +134,25 @@ const gmail = createGmailBridge({
     accounts: () => ['me@example.com'],
     // `rejected` is a token Google has just refused: get another rather than the same one again.
     accessToken: (account, rejected) => myTokens.get(account, { not: rejected }),
+    // Opens a page in the browser, for what Outlook would show in a window.
+    open: url => openInBrowser(url),
 });
 const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
 ```
 
-- **It only reads.** The scope it needs is `gmail.readonly`. Working: `getOutlookAccounts`, `listInboxFolders`,
-  `readInboxEmails`, `searchInboxByFilter`, `readEmailBody`, `locateEmail`, `saveEmailAttachment` and
-  `saveEmailAttachments`. Every other operation rejects with `NOT_IMPLEMENTED`, and `gmail.supports(…)` says so first.
+- **What it needs.** The scope `gmail.modify`; `gmail.readonly` is enough for reading. Every operation works but
+  `readSelectedEmail`, `editEmailTemplate` and `purgeDeletedItems`, which reject with `NOT_IMPLEMENTED`;
+  `gmail.supports(…)` says so first.
+- **A send is never repeated on a guess.** When one ends with no clear answer it fails, saying the email may have gone.
+  Only what Google said it turned away is tried again.
+- **Windows are browser tabs.** A draft to review, or an email to open, opens in Gmail through `open`.
+- **A draft's id is Gmail's draft id**, which stays the same while it's edited.
+- **Signatures** are Gmail's, named by the address each signs for.
 - **Labels are folders.** One named `INBOX/Carriers/CMA` is `\\me@example.com\Inbox\Carriers\CMA`, and any other sits
   beside the Inbox. Gmail's Sent, Drafts, Spam and Trash are the folders of those roles. An email with two labels is
   returned once.
+- **A body is made from the email's HTML**, as Outlook makes it, and not from the plain-text version beside it, which can
+  differ: it leaves out the rule above a signature.
 - **Ids are Gmail's message ids.** They stay the same when an email is filed elsewhere. `storeId` is the mailbox's address.
 - **A search is exact, so it reads every subject in its window.** Gmail's own search matches whole words, and would miss
   `Prealerts` for `*pre*alert*`. Google allows a user 6,000 quota units a minute: about 300 subjects, or 100 whole

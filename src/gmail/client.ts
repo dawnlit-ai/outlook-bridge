@@ -1,12 +1,15 @@
-// Talking to the Gmail API: one GET at a time, within Google's quota.
+// Talking to the Gmail API: one request at a time, within Google's quota.
 //
-// Everything here reads. A request that changes the mailbox has no function to
-// go through, so nothing built on this module can send, move or delete mail.
+// A request that changes the mailbox is sent again only when Google said it didn't
+// act on it, or when acting twice comes to the same: an email whose sending ended
+// with no answer may have gone, and must not go twice.
+import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { AbortedError, GmailApiError, NotFoundError, PermissionDeniedError, TimeoutError } from '../errors';
 import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+const UPLOAD_API = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/';
 
 /**
  * Where the mail comes from: the mailboxes signed in to, and a token for each.
@@ -15,15 +18,22 @@ const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
  * refresh token or a client secret, only access tokens as it needs them.
  */
 export interface GmailAccess {
-    /** The addresses of the mailboxes that can be read. Asked again on every call. */
+    /** The addresses of the mailboxes that can be reached. Asked again on every call. */
     accounts(): readonly string[] | Promise<readonly string[]>;
 
     /**
-     * An access token for one of them, allowed `gmail.readonly` or more.
+     * An access token for one of them, allowed `gmail.modify`; `gmail.readonly` is
+     * enough for the reading operations.
      * `rejected` is the token Google has just refused, when there is one, so a
      * cached copy of it isn't handed back.
      */
     accessToken(account: string, rejected?: string): string | Promise<string>;
+
+    /**
+     * Open a page in the browser: where Gmail shows an email, or a draft to finish.
+     * Without it, whatever would open a window is refused.
+     */
+    open?(url: string): void | Promise<void>;
 }
 
 // ── Quota ────────────────────────────────────────────────────────────────
@@ -38,6 +48,12 @@ export const QUOTA_COST = {
     metadata: 20,
     full: 60,
     attachment: 20,
+    sendAs: 1,
+    modify: 5,
+    trash: 20,
+    draft: 10,
+    insert: 25,
+    send: 100,
 } as const;
 
 /** A little under Google's 6,000, which other programs signed in as the user share. */
@@ -97,6 +113,14 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RAT
 
 export type Query = Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
 
+/** What a request that changes the mailbox carries. */
+interface Payload {
+    body: string | Buffer | undefined;
+    contentType: string;
+    /** Whether doing it twice comes to the same as once. */
+    repeatable: boolean;
+}
+
 interface GoogleError {
     message: string;
     reason: string;
@@ -131,23 +155,32 @@ export class GmailSession {
             if (value === undefined) continue;
             for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(name, String(item));
         }
-        // What was asked for, without the token: that goes in a header.
-        const request = `GET ${url.pathname}${url.search}`;
-        const startedAt = Date.now();
-        try {
-            const result = await this.send<T>(url, request, units);
-            reportRun({ runner: 'gmail', script: request, durationMs: Date.now() - startedAt });
-            return result;
-        } catch (caught) {
-            const error = this.classify(caught, request);
-            reportRun({
-                runner: 'gmail',
-                script: request,
-                durationMs: Date.now() - startedAt,
-                error: error instanceof Error ? error.message : String(error),
-            });
-            throw error;
-        }
+        return this.run<T>(url, units);
+    }
+
+    /** POST `body` to `path` below the mailbox, as JSON. */
+    async post<T>(path: string, body: unknown, units: number, { repeatable = false } = {}): Promise<T> {
+        return this.run<T>(new URL(path, API), units, {
+            body: body === undefined ? undefined : JSON.stringify(body), contentType: 'application/json', repeatable,
+        });
+    }
+
+    /** POST an email as it will be sent, with what Gmail is to know about it beside it. */
+    async upload<T>(path: string, about: object, email: Buffer, units: number): Promise<T> {
+        const url = new URL(path, UPLOAD_API);
+        url.searchParams.set('uploadType', 'multipart');
+        const boundary = `upload_${randomUUID()}`;
+        const body = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(about)}\r\n`
+                + `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`),
+            email,
+            Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]);
+        return this.run<T>(url, units, {
+            body,
+            contentType: `multipart/related; boundary=${boundary}`,
+            repeatable: false
+        });
     }
 
     /** Run `fn` over `items` a few at a time, keeping their order. The first failure stops the rest. */
@@ -170,7 +203,28 @@ export class GmailSession {
         return results;
     }
 
-    private async send<T>(url: URL, request: string, units: number): Promise<T> {
+    private async run<T>(url: URL, units: number, payload?: Payload): Promise<T> {
+        // What was asked for, without the token or the email: neither belongs in a log.
+        const request = `${payload ? 'POST' : 'GET'} ${url.pathname}${url.search}`;
+        const startedAt = Date.now();
+        try {
+            const result = await this.send<T>(url, request, units, payload);
+            reportRun({ runner: 'gmail', script: request, durationMs: Date.now() - startedAt });
+            return result;
+        } catch (caught) {
+            const error = this.classify(caught, request);
+            reportRun({
+                runner: 'gmail',
+                script: request,
+                durationMs: Date.now() - startedAt,
+                error: error instanceof Error ? error.message : String(error),
+            });
+            throw error;
+        }
+    }
+
+    private async send<T>(url: URL, request: string, units: number, payload?: Payload): Promise<T> {
+        const repeatable = payload?.repeatable ?? true;
         let renewed = false;
         for (let attempt = 1; ; attempt++) {
             await afford(this.account, units, this.signal);
@@ -180,18 +234,26 @@ export class GmailSession {
             let body: unknown;
             try {
                 response = await fetch(url, {
-                    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+                    ...(payload ? { method: 'POST', body: payload.body as RequestInit['body'] } : {}),
+                    headers: {
+                        Authorization: `Bearer ${token}`, Accept: 'application/json',
+                        ...(payload?.body === undefined ? {} : { 'Content-Type': payload.contentType }),
+                    },
                     signal: this.signal,
                 });
                 body = JSON.parse(await response.text() || 'null');
             } catch (error) {
                 if (this.signal.aborted) throw error;
-                if (attempt < MAX_TRIES) {
+                if (repeatable && attempt < MAX_TRIES) {
                     await this.backOff(attempt);
                     continue;
                 }
                 throw new GmailApiError({
-                    status: 0, reason: '', request, message: `Can't reach Gmail: ${causeOf(error)}`, cause: error,
+                    status: 0,
+                    reason: '',
+                    request,
+                    message: `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : '. It may have gone through all the same: look in Gmail before trying again'}`,
+                    cause: error,
                 });
             }
             if (response.ok) return body as T;
@@ -204,7 +266,7 @@ export class GmailSession {
                 if (this.token === using) this.token = this.freshToken(token);
                 continue;
             }
-            const busy = response.status === 429 || response.status >= 500
+            const busy = response.status === 429 || (response.status >= 500 && repeatable)
                 || (response.status === 403 && RATE_REASONS.has(reason));
             if (busy && attempt < MAX_TRIES) {
                 await this.backOff(attempt, Number(response.headers.get('retry-after')));

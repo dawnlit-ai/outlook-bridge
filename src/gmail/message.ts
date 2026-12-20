@@ -50,7 +50,7 @@ function decodeWords(value: string): string {
         .trim();
 }
 
-function rawHeader(part: GmailPart | undefined, name: string): string {
+export function rawHeader(part: GmailPart | undefined, name: string): string {
     return part?.headers?.find(h => h.name.toLowerCase() === name)?.value ?? '';
 }
 
@@ -144,14 +144,29 @@ function findText(part: GmailPart | undefined, mimeType: string): GmailPart | un
     return undefined;
 }
 
+/** The message's HTML as its sender wrote it; '' when it has none. */
+export function bodyHtml(message: GmailMessage): string {
+    const html = findText(message.payload, 'text/html');
+    return html ? partText(html) : '';
+}
+
+/** The parts with an id the HTML can show them by, and that id. */
+export function inlineParts(message: GmailMessage): { part: GmailPart; contentId: string }[] {
+    return attachmentParts(message)
+        .map(part => ({ part, contentId: rawHeader(part, 'content-id').trim().replace(/^<|>$/g, '') }))
+        .filter(({ contentId }) => contentId !== '');
+}
+
 /**
- * The message as plain text: the plain-text version its sender wrote, or the
- * HTML one put into text when there is no other.
+ * The message as plain text, made from its HTML when it has any, as Outlook makes
+ * it. The plain-text version beside the HTML is the sender's mail program's own
+ * idea of the email: it leaves out the rule above a signature, say, which is where a
+ * reader of the text would see the email end.
  */
 export function bodyText(message: GmailMessage): string {
+    const html = bodyHtml(message);
+    const fromHtml = html ? htmlToText(html) : '';
+    if (fromHtml) return fromHtml;
     const plain = findText(message.payload, 'text/plain');
-    const text = plain ? partText(plain) : '';
-    if (text.trim()) return text;
-    const html = findText(message.payload, 'text/html');
-    return html ? htmlToText(partText(html)) : text;
+    return plain ? partText(plain) : '';
 }

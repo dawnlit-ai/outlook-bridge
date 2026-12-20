@@ -9,7 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { windowsBackend } from './windows';
 import { macBackend } from './mac';
-import { GMAIL_OPERATIONS, type GmailAccess, gmailBackend } from './gmail';
+import { type GmailAccess, gmailBackend, worksOnGmail } from './gmail';
 import type { Backend, Disposition } from './backend';
 import {
     count,
@@ -599,7 +599,7 @@ export function createBridge(
     for (const name of OPERATIONS) {
         if (!supported.includes(name)) {
             instance[name] = async () => {
-                throw new NotImplementedError(name, 'gmail', `${name} is not available for a Gmail mailbox, which can only be read.`);
+                throw new NotImplementedError(name, 'gmail', `${name} is not available for a Gmail mailbox.`);
             };
             continue;
         }
@@ -624,9 +624,9 @@ export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeI
 
 /**
  * A bridge to Gmail mailboxes through Google's API, with no Outlook involved:
- * the same reading operations, the same results, on any platform. Labels are
- * presented as Outlook's folders. Read-only: whatever would send, file or delete
- * rejects as NOT_IMPLEMENTED, and `capabilities()` says which those are.
+ * the same operations, the same results, on any platform. Labels are presented as
+ * Outlook's folders, and what Outlook opens in a window opens in the browser.
+ * `capabilities()` says which few have no counterpart and reject as NOT_IMPLEMENTED.
  *
  * ```ts
  * const gmail = createGmailBridge({
@@ -637,9 +637,9 @@ export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeI
  * ```
  */
 export function createGmailBridge(access: GmailAccess, options: BridgeOptions = {}): OutlookBridgeInstance {
-    // The backend has only the methods GMAIL_OPERATIONS reach; createBridge
+    // The backend leaves out the methods Gmail has no counterpart for; createBridge
     // refuses every other operation before it would call one that isn't there.
-    return createBridge(gmailBackend(access) as Backend, mergeOptions(getGlobalConfig(), options), GMAIL_OPERATIONS);
+    return createBridge(gmailBackend(access) as Backend, mergeOptions(getGlobalConfig(), options), OPERATIONS.filter(worksOnGmail));
 }
 
 const PLATFORM_CAPABILITIES = capabilityMap(PLATFORM_BACKEND);

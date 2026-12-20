@@ -19,6 +19,8 @@ export interface GmailFolder {
     name: string;
     /** `\\me@example.com\Inbox\Invoices`, as Outlook writes it. */
     path: string;
+    /** Its label's name, `INBOX/Invoices`; '' for the top of the mailbox. */
+    labelName: string;
     /** The label its mail carries; absent for a folder that is only there to hold others. */
     labelId?: string;
     /** The role it has in Outlook, when it has one. */
@@ -38,7 +40,7 @@ const SYSTEM_FOLDERS: readonly { labelId: string; name: string; rootId: number }
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /** The child of this name: exactly, or ignoring case, as Outlook does. */
-function childNamed(parent: GmailFolder, name: string): GmailFolder | undefined {
+export function childNamed(parent: GmailFolder, name: string): GmailFolder | undefined {
     return parent.children.find(f => f.name === name) ?? parent.children.find(f => same(f.name, name));
 }
 
@@ -49,13 +51,28 @@ export async function readFolders(session: GmailSession): Promise<GmailFolder> {
 }
 
 export function folderTree(account: string, labels: readonly GmailLabel[]): GmailFolder {
-    const top: GmailFolder = { name: account, path: `\\\\${account}`, rootId: MAILBOX_ROOT, children: [] };
+    const top: GmailFolder = {
+        name: account,
+        path: `\\\\${account}`,
+        rootId: MAILBOX_ROOT,
+        labelName: '',
+        children: []
+    };
     const add = (parent: GmailFolder, name: string): GmailFolder => {
-        const folder: GmailFolder = { name, path: `${parent.path}\\${name}`, children: [] };
+        const folder: GmailFolder = {
+            name,
+            path: `${parent.path}\\${name}`,
+            labelName: parent.labelName ? `${parent.labelName}/${name}` : name,
+            children: [],
+        };
         parent.children.push(folder);
         return folder;
     };
-    for (const { labelId, name, rootId } of SYSTEM_FOLDERS) Object.assign(add(top, name), { labelId, rootId });
+    for (const { labelId, name, rootId } of SYSTEM_FOLDERS) Object.assign(add(top, name), {
+        labelId,
+        rootId,
+        labelName: labelId
+    });
     const named = labels
         .filter(label => label.type !== 'system')
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -71,7 +88,7 @@ export function folderTree(account: string, labels: readonly GmailLabel[]): Gmai
 }
 
 /** The first folder of this name within `depth` levels below `parent`. */
-function searchBelow(parent: GmailFolder, name: string, depth: number): GmailFolder | undefined {
+export function searchBelow(parent: GmailFolder, name: string, depth: number): GmailFolder | undefined {
     const child = childNamed(parent, name);
     if (child || depth <= 1) return child;
     for (const folder of parent.children) {
@@ -107,6 +124,37 @@ export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string):
 /** The Inbox. */
 export function inboxOf(top: GmailFolder): GmailFolder {
     return top.children.find(f => f.rootId === FolderId.Inbox)!;
+}
+
+/** Whether an email with these labels is in `folder` or one below it. */
+export function isUnder(folder: GmailFolder, labelIds: readonly string[]): boolean {
+    return (!!folder.labelId && labelIds.includes(folder.labelId)) || folder.children.some(child => isUnder(child, labelIds));
+}
+
+/**
+ * The one folder an email with these labels counts as being in: Trash and Spam before
+ * any other, then the first a walk from the Inbox reaches, as a search reports it.
+ * Undefined for mail in none, which is only in All Mail.
+ */
+export function folderOf(top: GmailFolder, labelIds: readonly string[]): GmailFolder | undefined {
+    const first = (folder: GmailFolder): GmailFolder | undefined => {
+        if (folder.labelId && labelIds.includes(folder.labelId)) return folder;
+        for (const child of folder.children) {
+            const found = first(child);
+            if (found) return found;
+        }
+        return undefined;
+    };
+    const rank = ({ rootId }: GmailFolder): number => {
+        if (rootId === FolderId.DeletedItems || rootId === FolderId.Junk) return 0;
+        if (rootId === FolderId.Inbox) return 1;
+        return rootId === undefined ? 2 : 3;
+    };
+    for (const folder of [...top.children].sort((a, b) => rank(a) - rank(b))) {
+        const found = first(folder);
+        if (found) return found;
+    }
+    return undefined;
 }
 
 /** Whether a list of folders, by full path or bare name, names this one. */

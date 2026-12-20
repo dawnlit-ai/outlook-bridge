@@ -66,7 +66,7 @@ function fakeGmail(t, {messages = [], labels = [], answer} = {}) {
             return json({id, messagesTotal: messages.filter(m => m.labelIds.includes(id)).length});
         }
         if (route === 'messages') {
-            const since = Number(/after:(\d+)/.exec(url.searchParams.get('q'))[1]) * 1000;
+            const since = Number(/after:(\d+)/.exec(url.searchParams.get('q') ?? '')?.[1] ?? 0) * 1000;
             const label = url.searchParams.get('labelIds');
             const hidden = url.searchParams.get('includeSpamTrash') !== 'true';
             const found = messages
@@ -141,6 +141,17 @@ test('labels named under INBOX are the Inbox’s folders, and the rest sit besid
     ]);
     const all = await bridge.listInboxFolders(account, {from: 'mailbox', maxDepth: 1});
     assert.deepEqual(all.map(f => f.name), ['Inbox', 'Drafts', 'Sent Mail', 'Spam', 'Trash', 'A main trucking']);
+});
+
+test('a folder Gmail wrongly counts as empty is counted by its mail', async t => {
+    fakeGmail(t, {
+        labels: LABELS,
+        messages: [mail({subject: 'a', labels: ['L2'], age: 400}), mail({subject: 'b', labels: ['L2']})],
+        answer: ({route}) => route === 'labels/L2' ? new Response(JSON.stringify({id: 'L2', messagesTotal: 0})) : undefined,
+    });
+    const {account, bridge} = gmail();
+    const folders = await bridge.listInboxFolders(account, {maxDepth: 4});
+    assert.equal(folders.find(f => f.name === 'CMA').itemCount, 2);
 });
 
 test('maxDepth cuts the listing, and a folder only there to hold others is not asked about', async t => {
@@ -384,7 +395,7 @@ test('a body is read in its own charset, and as UTF-8 when it is that whatever i
     assert.equal(body([0xe9], 'made-up'), 'é');
 });
 
-test('the text is the sender’s plain text, else the HTML, and never an attached email’s', () => {
+test('the text is made from the HTML, else it’s the plain text, and never an attached email’s', () => {
     const attached = {
         mimeType: 'message/rfc822',
         filename: 'fwd.eml',
@@ -395,10 +406,14 @@ test('the text is the sender’s plain text, else the HTML, and never an attache
     assert.equal(bodyText(message(attached, {
         mimeType: 'multipart/alternative',
         parts: [textPart('text/plain', 'plain'), textPart('text/html', '<p>html</p>')]
-    })), 'plain');
+    })), 'html');
+    assert.equal(bodyText(message(textPart('text/plain', 'plain'), textPart('text/html', '<style>p{}</style><p> </p>'))), 'plain');
     assert.equal(bodyText(message(attached, textPart('text/html', '<p>html</p>'))), 'html');
     assert.equal(bodyText(message(textPart('text/plain', ' \r\n'), textPart('text/html', '<p>html</p>'))), 'html');
     assert.equal(bodyText(message(attached)), '');
+    // The rule above a signature, which the plain-text version leaves out.
+    assert.match(bodyText(message(textPart('text/plain', 'Remark\nB.rgds'), textPart('text/html', '<p>Remark</p><hr><p>B.rgds</p>'))),
+        /^Remark\s+_{10,}\s+B\.rgds$/);
 });
 
 test('HTML becomes lines: one a paragraph, one a table row with tabs between cells', () => {
@@ -521,21 +536,20 @@ test('requests are booked so that no minute goes over the quota, in the order ma
 
 // ── Read-only ────────────────────────────────────────────────────────────
 
-test('only reading is supported, and nothing else reaches Gmail', async t => {
+test('only what Gmail has no counterpart for is refused, before it is asked', async t => {
+    const requests = fakeGmail(t);
+    const {account, bridge} = gmail();
+    const map = bridge.capabilities();
+    assert.deepEqual(Object.keys(map).filter(name => !map[name]).sort(), ['editEmailTemplate', 'purgeDeletedItems', 'readSelectedEmail']);
+    const refused = [() => bridge.readSelectedEmail(), () => bridge.editEmailTemplate('x', 'y'), () => bridge.purgeDeletedItems(account)];
+    for (const call of refused) await assert.rejects(call(), error => error.code === 'NOT_IMPLEMENTED' && /Gmail/.test(error.message));
+    assert.equal(requests.length, 0);
+    assert.deepEqual(Object.keys(capabilities()).sort(), Object.keys(map).sort());
+});
+
+test('reading an account sends nothing but reads', async t => {
     const requests = fakeGmail(t, {labels: LABELS, messages: [mail({subject: 'a', files: ['a.pdf']})]});
     const {account, bridge} = gmail();
-    const reads = ['getOutlookAccounts', 'listInboxFolders', 'locateEmail', 'readEmailBody', 'readInboxEmails',
-        'saveEmailAttachment', 'saveEmailAttachments', 'searchInboxByFilter'];
-    const map = bridge.capabilities();
-    assert.deepEqual(Object.keys(map).sort(), Object.keys(capabilities()).sort());
-    assert.deepEqual(Object.keys(map).filter(name => map[name]).sort(), reads);
-    for (const name of Object.keys(map).filter(n => !map[n])) {
-        assert.equal(bridge.supports(name), false);
-        await assert.rejects(bridge[name](account, ['1'], 'x'), error => error.code === 'NOT_IMPLEMENTED', name);
-        await assert.rejects(bridge.withOptions({timeoutMs: 5})[name](account), error => error.code === 'NOT_IMPLEMENTED', name);
-    }
-    assert.equal(requests.length, 0);
-
     const [row] = await bridge.readInboxEmails(account);
     await bridge.listInboxFolders(account);
     await bridge.searchInboxByFilter(account, {subjectLike: '*a*'});

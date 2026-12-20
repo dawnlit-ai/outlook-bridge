@@ -8,7 +8,7 @@ import { type GmailAccess, GmailSession, QUOTA_COST } from './client';
 import { findFolder, type GmailFolder, inboxOf, isNamed, readFolders } from './labels';
 import { attachmentNames, bodyText, type GmailMessage, header, recipientsOf, senderOf, stamp } from './message';
 
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 
 /** The most ids Gmail lists at once. */
 const PAGE = 500;
@@ -23,7 +23,7 @@ export async function openSession(access: GmailAccess, account: string, budget: 
 }
 
 /** A Gmail message id: a 64-bit number in hex. Outlook's are far longer, or a Mac's far shorter. */
-const MESSAGE_ID = /^[0-9a-f]{14,16}$/i;
+export const MESSAGE_ID = /^[0-9a-f]{14,16}$/i;
 
 /**
  * An email in full, and the session that reached it. A row's `storeId` is its
@@ -54,19 +54,19 @@ export async function fetchEmail(
 
 // ── Fetching ─────────────────────────────────────────────────────────────
 
-function getFull(session: GmailSession, id: string): Promise<GmailMessage> {
+export function getFull(session: GmailSession, id: string): Promise<GmailMessage> {
     return session.get<GmailMessage>(`messages/${id}`, { format: 'full' }, QUOTA_COST.full);
 }
 
-/** The ids of a folder's mail since `cutoff`, newest first. */
-async function listIds(session: GmailSession, folder: GmailFolder, cutoff: number, limit = Infinity): Promise<string[]> {
+/** The ids of a folder's mail since `cutoff` (0 for all of it), newest first. */
+export async function listIds(session: GmailSession, folder: GmailFolder, cutoff: number, limit = Infinity): Promise<string[]> {
     if (!folder.labelId) return [];
     const ids: string[] = [];
     let pageToken: string | undefined;
     do {
         const page = await session.get<{ messages?: { id: string }[]; nextPageToken?: string }>('messages', {
             labelIds: folder.labelId,
-            q: `after:${Math.floor(cutoff / 1000)}`,
+            q: cutoff > 0 ? `after:${Math.floor(cutoff / 1000)}` : undefined,
             maxResults: Math.min(PAGE, limit - ids.length),
             // Left out otherwise, even when the label asked for is one of them.
             includeSpamTrash: folder.rootId === FolderId.DeletedItems || folder.rootId === FolderId.Junk || undefined,
@@ -79,7 +79,7 @@ async function listIds(session: GmailSession, folder: GmailFolder, cutoff: numbe
 }
 
 /** Fetch each one, leaving out any deleted since it was listed. */
-async function fetchAll<T>(
+export async function fetchAll<T>(
     session: GmailSession,
     items: readonly T[],
     fetchOne: (item: T) => Promise<GmailMessage>,
@@ -116,7 +116,9 @@ export async function listInboxFolders(access: GmailAccess, request: ListFolders
                 messagesTotal?: number
             }>(`labels/${encodeURIComponent(folder.labelId)}`, {}, QUOTA_COST.labels)
             : {};
-        return { name: folder.name, folderPath: folder.path, itemCount: messagesTotal, depth };
+        // Gmail can go on saying 0 for a label that has mail, so that is counted here.
+        const itemCount = messagesTotal || (await listIds(session, folder, 0, PAGE)).length;
+        return { name: folder.name, folderPath: folder.path, itemCount, depth };
     });
 }
 
