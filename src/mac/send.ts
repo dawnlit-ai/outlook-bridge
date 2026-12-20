@@ -5,6 +5,7 @@ import {
     type MacAccount,
     macMessageId,
     messageLookupSnippet,
+    openWindowSnippet,
     resolveMacAccount,
     rootFolderSnippet,
 } from './scripts';
@@ -90,7 +91,6 @@ ${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount) : `    move ${
  * right mailbox's Drafts is deleted, so a refused draft can't be sent by hand
  * from the wrong mailbox later.
  *
- * Windows are found by id, not index: opening and closing one renumbers the rest.
  * Saving is not instant, so Drafts is watched for the draft for a few seconds.
  */
 function fileThroughWindow(variable: string, emailAccount: string): string {
@@ -99,20 +99,7 @@ function fileThroughWindow(variable: string, emailAccount: string): string {
     return `    if targetAcct is not missing value then
         move ${variable} to draftsFolder
     else
-        set composedId to id of ${variable}
-        open ${variable}
-        set draftWinId to missing value
-        repeat 20 times
-            repeat with i from 1 to (count of windows)
-                try
-                    if (class of window i) is draft window then
-                        if (id of (object of window i)) is composedId then set draftWinId to id of window i
-                    end if
-                end try
-            end repeat
-            if draftWinId is not missing value then exit repeat
-            delay 0.25
-        end repeat
+${openWindowSnippet(variable, '        ')}
         if draftWinId is missing value then
             try
                 delete ${variable}
@@ -151,9 +138,36 @@ function recipientLines(kind: 'to' | 'cc' | 'bcc', entries: readonly string[]): 
     });
 }
 
+/**
+ * Show `newMsg` from its account when there is an object to set it by, and from
+ * whichever mailbox Outlook picks when there isn't; `sendsFrom` is then read off the
+ * window's title, the one place that mailbox is named (see `dispose`).
+ */
+function showFromAnyMailbox(emailAccount: string): string {
+    return `    set sendsFrom to ""
+    if targetAcct is not missing value then
+        set account of newMsg to targetAcct
+        open newMsg
+        set sendsFrom to ${asString(emailAccount)}
+    else
+${openWindowSnippet('newMsg', '        ')}
+        if draftWinId is not missing value then
+            set winTitle to (name of window id draftWinId) as string
+            set mark to (character id 8226) & " "
+            if winTitle contains mark then
+                set AppleScript's text item delimiters to mark
+                set sendsFrom to last text item of winTitle
+                set AppleScript's text item delimiters to ""
+            end if
+        end if
+    end if
+    activate`;
+}
+
 /** Send, display or file a new email; a filed draft reports its id. */
 export async function sendOutlookEmail(request: SendRequest): Promise<SendEmailResult> {
     const acct = await resolveMacAccount(request.account);
+    const anyMailbox = request.disposition === 'display' && request.allowOtherSender;
     const { prelude, bind, action } = dispose('newMsg', request.disposition, acct);
     const lines = [
         ...recipientLines('to', request.to),
@@ -163,15 +177,14 @@ export async function sendOutlookEmail(request: SendRequest): Promise<SendEmailR
     ];
     const raw = await runOsaScript(`
 tell application "Microsoft Outlook"
-${accountLookupSnippet(acct, request.disposition !== 'save')}
+${accountLookupSnippet(acct, request.disposition !== 'save' && !anyMailbox)}
 ${prelude}
     set newMsg to make new outgoing message with properties {subject:${asString(request.subject)}, content:${asString(request.htmlBody)}}
 ${lines.join('\n')}
-${bind}
-${action}
-    return filedDraftId
+${anyMailbox ? showFromAnyMailbox(acct.emailAccount) : `${bind}\n${action}`}
+    return ${anyMailbox ? 'sendsFrom' : 'filedDraftId'}
 end tell`, 'standard');
-    return { draftEntryId: raw.trim() };
+    return anyMailbox ? { draftEntryId: '', sendsFrom: raw.trim() } : { draftEntryId: raw.trim() };
 }
 
 /**

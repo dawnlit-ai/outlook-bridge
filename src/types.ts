@@ -79,6 +79,14 @@ export interface SendEmailParams {
      * files the draft silently into Drafts — the workable choice for batches.
      */
     openDraftWindow?: boolean;
+    /**
+     * For an email shown in a compose window, on macOS: show it even when Outlook
+     * won't let the mailbox it is sent from be set, as for a Microsoft 365 mailbox
+     * it syncs through Microsoft's cloud. It is then from the mailbox Outlook picks,
+     * named in `sendsFrom`, for the person to change in the window. Default false:
+     * such an email is refused, with nothing created.
+     */
+    allowOtherSender?: boolean;
 }
 
 export interface SendEmailResult {
@@ -92,6 +100,11 @@ export interface SendEmailResult {
      * told apart.
      */
     draftEntryId: string;
+    /**
+     * On macOS with `allowOtherSender`: the mailbox the compose window sends from,
+     * which may not be `emailAccount`; '' when the window didn't say.
+     */
+    sendsFrom?: string;
 }
 
 export interface ReplyEmailParams extends EmailLocator {

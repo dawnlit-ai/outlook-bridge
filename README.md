@@ -14,7 +14,9 @@ cloud permissions: this automates the desktop client itself, the way a person wo
   (`openDraftWindow: false`) but not sent or shown as it is composed: Outlook offers no way to set the mailbox it sends
   from, so the draft is filed through its compose window, which opens for a moment, and only once that window names
   the mailbox. A reply to mail in the mailbox is from it; a new email is from Outlook's default mailbox, and from any
-  other it fails with `INVALID_REQUEST`, leaving nothing behind. Into such a mailbox's folders Outlook ignores a
+  other it fails with `INVALID_REQUEST`, leaving nothing behind. With
+  `allowOtherSender`, a new email is shown all the same, and `sendsFrom` names the mailbox it is from, for the person to
+  change in the window. Into such a mailbox's folders Outlook ignores a
   scripted move, so `moveOutlookEmails` files each email it ignored through Outlook's own *Message → Move → Choose
   Folder…* instead. Outlook comes to the front for a moment, and the app that was in front is put back. The email is
   opened, and so marked read. The app running this package needs **Accessibility** access (*Device Control and Data

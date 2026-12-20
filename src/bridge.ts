@@ -187,6 +187,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 htmlBody: htmlBody ?? '',
                 attachments: attachmentFiles(p.attachments),
                 disposition: dispositionOf(p.sendImmediately, p.openDraftWindow),
+                allowOtherSender: flag(p.allowOtherSender, 'allowOtherSender', false),
             };
             if (request.disposition === 'send' && request.to.length + request.cc.length + request.bcc.length === 0) {
                 throw new InvalidRequestError('An email sent immediately needs at least one recipient.');

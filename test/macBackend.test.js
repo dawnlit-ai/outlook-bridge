@@ -653,6 +653,37 @@ test('a mailbox with no account object still cannot send or show mail as it is c
     }
 });
 
+test('allowOtherSender shows an email its mailbox cannot be set on, and says which it is from', async () => {
+    const show = () => COMPOSERS.sendOutlookEmail({allowOtherSender: true});
+    const script = await composedScript([PROFILED_MAILBOX], show);
+    assert.doesNotMatch(script, /Outlook publishes no account object/, 'it is not refused');
+    assert.match(script, /if targetAcct is not missing value then\s+set account of newMsg to targetAcct\s+open newMsg/, 'bound where it can be');
+    assert.match(script, /set sendsFrom to last text item of winTitle/, 'else the window names the sender');
+    assert.doesNotMatch(script, /^\s*send newMsg/m);
+    assert.deepEqual(await decode(show, ['other@example.com\n']), {draftEntryId: '', sendsFrom: 'other@example.com'});
+    // It is about a shown email only: one sent or filed is still from its own mailbox or not at all.
+    const sent = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendOutlookEmail({
+        allowOtherSender: true,
+        sendImmediately: true
+    }));
+    assert.match(sent, /INVALID_REQUEST\] Outlook publishes no account object/);
+    const filed = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendOutlookEmail({
+        allowOtherSender: true,
+        openDraftWindow: false
+    }));
+    assert.match(filed, /Outlook would send this draft from another mailbox/);
+});
+
+test('an edited template is looked for in every Drafts, and only among the new ones', async () => {
+    const script = await composedScript([PROFILED_MAILBOX], () => outlook.editEmailTemplate('T', '<p>x</p>').catch(() => undefined));
+    assert.match(script, /set draftsIds to \{147\}/, "a mailbox with no account object, by its folder's id");
+    assert.match(script, /set end of draftsIds to id of drafts\n/, "On My Computer's");
+    assert.match(script, /set end of draftsIds to id of \(drafts of a\)/, "an account's");
+    assert.ok(script.indexOf('set knownIds to knownIds &') < script.indexOf('make new outgoing message'), 'noted before the window opens');
+    assert.match(script, /if knownIds does not contain theId then/);
+    assert.match(script, /considering case\s+if savedHtml is startHtml then return ""/, 'closed unsaved, the message as it was made is no edit');
+});
+
 test('a draft from an account the profile does not list is filed by move, with no window', async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
         const script = await composedScript([], () => compose({openDraftWindow: false}));

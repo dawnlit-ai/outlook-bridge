@@ -53,6 +53,8 @@ export interface SendRequest extends AccountRequest {
     /** Absolute paths, each verified to exist. */
     readonly attachments: readonly string[];
     readonly disposition: Disposition;
+    /** Display only: show it even from a mailbox other than `account`, and say which. */
+    readonly allowOtherSender: boolean;
 }
 
 export interface ReplyRequest extends AccountRequest {

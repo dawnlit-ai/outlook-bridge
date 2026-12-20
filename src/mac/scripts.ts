@@ -463,6 +463,30 @@ ${indent}end try`;
 }
 
 /**
+ * Open the message `variable` and bind `draftWinId` to its compose window's id, or
+ * `missing value` when none shows within a few seconds. `composedId` is the id the
+ * message had when it opened. Inside a `tell application "Microsoft Outlook"` block.
+ *
+ * Windows are found by id, not index: opening and closing one renumbers the rest.
+ */
+export function openWindowSnippet(variable: string, indent: string): string {
+    return `set composedId to id of ${variable}
+open ${variable}
+set draftWinId to missing value
+repeat 20 times
+    repeat with i from 1 to (count of windows)
+        try
+            if (class of window i) is draft window then
+                if (id of (object of window i)) is composedId then set draftWinId to id of window i
+            end if
+        end try
+    end repeat
+    if draftWinId is not missing value then exit repeat
+    delay 0.25
+end repeat`.split('\n').map(line => indent + line).join('\n');
+}
+
+/**
  * Recursive, case-insensitive, depth-capped folder search from `startFolder` —
  * the macOS counterpart of the Windows Find-FolderByName.
  */
