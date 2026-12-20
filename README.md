@@ -140,6 +140,16 @@ const gmail = createGmailBridge({
 const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
 ```
 
+- **Signing in.** `createGmailSignIn` does it for a desktop app, and is itself what `createGmailBridge` takes. It opens
+  Google's page in the browser; the app brings the Google Cloud client (`parseGoogleClient` reads the file Google gives,
+  for one of type *Desktop app*) and a `store` to keep each mailbox's sign-in in, as a secret:
+
+  ```ts
+  const google = createGmailSignIn({ appName: 'My app', client: () => client, store, open: openInBrowser });
+  await google.signIn();
+  const gmail = createGmailBridge(google);
+  ```
+
 - **What it needs.** The scope `gmail.modify`; `gmail.readonly` is enough for reading. Every operation works but
   `readSelectedEmail`, `editEmailTemplate` and `purgeDeletedItems`, which reject with `NOT_IMPLEMENTED`;
   `gmail.supports(…)` says so first.

@@ -58,6 +58,27 @@ export function getFull(session: GmailSession, id: string): Promise<GmailMessage
     return session.get<GmailMessage>(`messages/${id}`, { format: 'full' }, QUOTA_COST.full);
 }
 
+/**
+ * The emails last read for a listing, by mailbox and id, the least recent first. What
+ * an email says never changes under its id, so a folder looked at again and again, as
+ * one being watched is, costs only its list. Never used to find an email by its id
+ * alone: one that has been deleted is still here.
+ */
+const alreadyRead = new Map<string, GmailMessage>();
+const MAX_ALREADY_READ = 500;
+
+const readKey = (session: GmailSession, id: string): string => `${session.account.toLowerCase()}/${id}`;
+
+/** An email just listed, in full. */
+async function getListed(session: GmailSession, id: string): Promise<GmailMessage> {
+    const key = readKey(session, id);
+    const message = alreadyRead.get(key) ?? await getFull(session, id);
+    alreadyRead.delete(key);
+    alreadyRead.set(key, message);
+    if (alreadyRead.size > MAX_ALREADY_READ) alreadyRead.delete(alreadyRead.keys().next().value!);
+    return message;
+}
+
 /** The ids of a folder's mail since `cutoff` (0 for all of it), newest first. */
 export async function listIds(session: GmailSession, folder: GmailFolder, cutoff: number, limit = Infinity): Promise<string[]> {
     if (!folder.labelId) return [];
@@ -128,7 +149,7 @@ export async function readInboxEmails(access: GmailAccess, request: ReadInboxReq
     const folder = findFolder(await readFolders(session), request.folder, request.folderLabel);
     const outgoing = isOutgoingRoot(request.folder.rootId);
     const ids = await listIds(session, folder, Date.now() - request.daysBack * DAY_MS, request.limit);
-    const found = await fetchAll(session, ids, id => getFull(session, id));
+    const found = await fetchAll(session, ids, id => getListed(session, id));
     return found.map(({ message }) => {
         const names = attachmentNames(message);
         const to = outgoing ? recipientsOf(message) : null;
@@ -181,13 +202,13 @@ export async function searchInboxByFilter(access: GmailAccess, request: SearchRe
     let ids = [...folderOf.keys()];
     if (matchesSubject) {
         // The subjects first, at a third of the cost of whole emails.
-        const headers = await fetchAll(session, ids, id => session.get<GmailMessage>(
+        const headers = await fetchAll(session, ids, async id => alreadyRead.get(readKey(session, id)) ?? session.get<GmailMessage>(
             `messages/${id}`, { format: 'metadata', metadataHeaders: 'Subject' }, QUOTA_COST.metadata));
         ids = headers.filter(h => matchesSubject(header(h.message.payload, 'subject'))).map(h => h.item);
     }
 
     const matches: InboxSearchMatch[] = [];
-    for (const { item: id, message } of await fetchAll(session, ids, id => getFull(session, id))) {
+    for (const { item: id, message } of await fetchAll(session, ids, id => getListed(session, id))) {
         if (Number(message.internalDate) < cutoff) continue;
         const names = attachmentNames(message);
         if (request.requireAttachment && names.length === 0) continue;

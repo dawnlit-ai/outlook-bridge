@@ -147,7 +147,10 @@ test('a folder Gmail wrongly counts as empty is counted by its mail', async t =>
     fakeGmail(t, {
         labels: LABELS,
         messages: [mail({subject: 'a', labels: ['L2'], age: 400}), mail({subject: 'b', labels: ['L2']})],
-        answer: ({route}) => route === 'labels/L2' ? new Response(JSON.stringify({id: 'L2', messagesTotal: 0})) : undefined,
+        answer: ({route}) => route === 'labels/L2' ? new Response(JSON.stringify({
+            id: 'L2',
+            messagesTotal: 0
+        })) : undefined,
     });
     const {account, bridge} = gmail();
     const folders = await bridge.listInboxFolders(account, {maxDepth: 4});

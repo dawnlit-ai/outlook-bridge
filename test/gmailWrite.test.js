@@ -67,7 +67,13 @@ function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}
         const taken = await answer?.(request);
         if (taken) return taken;
 
-        if (route === 'settings/sendAs') return json({sendAs: sendAs ?? [{sendAsEmail: account, displayName: 'Ops Team', signature: '<b>Ops</b>'}]});
+        if (route === 'settings/sendAs') return json({
+            sendAs: sendAs ?? [{
+                sendAsEmail: account,
+                displayName: 'Ops Team',
+                signature: '<b>Ops</b>'
+            }]
+        });
         if (route === 'labels' && method === 'POST') {
             const label = {id: `new${labels.length}`, type: 'user', ...request.body};
             labels.push(label);
@@ -82,7 +88,21 @@ function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}
         if (route === 'drafts') return json({drafts: drafts.map(d => ({id: d.id, message: {id: d.message.id}}))});
         if (route === 'drafts/send') return json({id: 'sent'});
         if (route.startsWith('drafts/')) return json(drafts.find(d => d.id === decodeURIComponent(route.slice(7))) ?? null);
-        if (route === 'messages' && method === 'POST') return json({id: 'saved'});
+        if (route === 'messages' && method === 'POST') {
+            // Gmail files what it's given under Sent too, when it's from the mailbox itself.
+            const own = /^From: .*/m.exec(request.email)[0].includes(account);
+            const saved = mail({
+                subject: header({
+                    headers: [{
+                        name: 'Subject',
+                        value: /^Subject: (.*)$/m.exec(request.email)[1]
+                    }]
+                }, 'subject')
+            });
+            saved.labelIds = [...(own ? ['SENT'] : []), ...request.about.labelIds];
+            messages.push(saved);
+            return json({id: saved.id});
+        }
         if (route === 'messages/send') return json({id: 'sent'});
         if (route === 'messages') {
             const label = url.searchParams.get('labelIds');
@@ -96,7 +116,12 @@ function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}
         if (action === 'modify') {
             const {addLabelIds, removeLabelIds} = request.body;
             for (const l of [...addLabelIds, ...removeLabelIds]) {
-                if (/^[A-Z]+$/.test(l) && !MODIFIABLE.has(l)) return json({error: {code: 400, message: `Invalid label: ${l}`}}, 400);
+                if (/^[A-Z]+$/.test(l) && !MODIFIABLE.has(l)) return json({
+                    error: {
+                        code: 400,
+                        message: `Invalid label: ${l}`
+                    }
+                }, 400);
             }
             message.labelIds = [...message.labelIds.filter(l => !removeLabelIds.includes(l)), ...addLabelIds];
         }
@@ -108,7 +133,11 @@ function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}
         globalThis.fetch = original;
         timers.setTimeout = sleep;
     });
-    const bridge = createGmailBridge({accounts: () => [account], accessToken: () => 'token', open: url => void opened.push(url)});
+    const bridge = createGmailBridge({
+        accounts: () => [account],
+        accessToken: () => 'token',
+        open: url => void opened.push(url)
+    });
     return {account, bridge, requests, opened, posts: () => requests.filter(r => r.method === 'POST')};
 }
 
@@ -141,7 +170,13 @@ test('an attachment keeps its name and bytes', () => {
     fs.writeFileSync(file, bytes);
     const {fileToAttach} = require('../dist/gmail/compose.js');
     const email = composeMessage({
-        from: 'me@example.com', to: ['a@example.com'], cc: [], bcc: [], subject: 's', html: '<p>Hi</p>', attachments: [fileToAttach(file)],
+        from: 'me@example.com',
+        to: ['a@example.com'],
+        cc: [],
+        bcc: [],
+        subject: 's',
+        html: '<p>Hi</p>',
+        attachments: [fileToAttach(file)],
     }).toString();
     assert.ok(email.includes(`filename*=UTF-8''${encodeURIComponent('MBL 到港.pdf')}`));
     const at = email.indexOf('Content-Disposition: attachment');
@@ -153,7 +188,13 @@ test('an attachment keeps its name and bytes', () => {
 
 test('an email is sent, filed, or filed and opened', async t => {
     const {account, bridge, posts, opened} = setup(t);
-    const email = {emailAccount: account, to: 'a@example.com; b@example.com', cc: 'c@example.com', subject: 'Rate 询价', htmlBody: '<p>Hi</p>'};
+    const email = {
+        emailAccount: account,
+        to: 'a@example.com; b@example.com',
+        cc: 'c@example.com',
+        subject: 'Rate 询价',
+        htmlBody: '<p>Hi</p>'
+    };
 
     assert.deepEqual(await bridge.sendOutlookEmail({...email, openDraftWindow: false}), {draftEntryId: 'r-1'});
     assert.deepEqual(opened, []);
@@ -170,9 +211,17 @@ test('an email is sent, filed, or filed and opened', async t => {
 });
 
 test('a send with no clear answer is never made again; one Google turned away is', async t => {
-    for (const [failure, tries] of [[() => new Response('{}', {status: 503}), 1], [() => { throw new TypeError('fetch failed'); }, 1]]) {
+    for (const [failure, tries] of [[() => new Response('{}', {status: 503}), 1], [() => {
+        throw new TypeError('fetch failed');
+    }, 1]]) {
         const {account, bridge, posts} = setup(t, {answer: r => r.route === 'messages/send' ? failure() : undefined});
-        await assert.rejects(bridge.sendOutlookEmail({emailAccount: account, to: 'a@example.com', subject: 's', htmlBody: 'x', sendImmediately: true}),
+        await assert.rejects(bridge.sendOutlookEmail({
+                emailAccount: account,
+                to: 'a@example.com',
+                subject: 's',
+                htmlBody: 'x',
+                sendImmediately: true
+            }),
             error => error.code === 'API_FAILED');
         assert.equal(posts().length, tries);
     }
@@ -180,7 +229,13 @@ test('a send with no clear answer is never made again; one Google turned away is
     const {account, bridge, posts} = setup(t, {
         answer: r => r.route === 'messages/send' && refusals-- > 0 ? new Response('{}', {status: 429}) : undefined,
     });
-    await bridge.sendOutlookEmail({emailAccount: account, to: 'a@example.com', subject: 's', htmlBody: 'x', sendImmediately: true});
+    await bridge.sendOutlookEmail({
+        emailAccount: account,
+        to: 'a@example.com',
+        subject: 's',
+        htmlBody: 'x',
+        sendImmediately: true
+    });
     assert.equal(posts().length, 3);
 });
 
@@ -197,7 +252,13 @@ test('a reply stays in its thread, quotes the original with its pictures, and an
     });
     const {account, bridge, posts} = setup(t, {messages: [original]});
     original.payload.headers.find(h => h.name === 'To').value = `${account.toUpperCase()}, "Bo, B" <bo@example.com>`;
-    const params = {emailAccount: account, entryId: original.id, storeId: account, htmlBody: '<p>Received</p>', openDraftWindow: false};
+    const params = {
+        emailAccount: account,
+        entryId: original.id,
+        storeId: account,
+        htmlBody: '<p>Received</p>',
+        openDraftWindow: false
+    };
 
     assert.deepEqual(await bridge.replyOutlookEmail(params),
         {to: 'jo@example.com', subject: 'RE: Pre-alert MBL1', repliedToSender: 'jo@example.com', draftEntryId: 'r-1'});
@@ -217,7 +278,10 @@ test('a reply stays in its thread, quotes the original with its pictures, and an
 // ── Drafts ───────────────────────────────────────────────────────────────
 
 test('only the drafts named are sent or binned, by the id they were filed under', async t => {
-    const drafts = ['r-a', 'r-b', 'r-c'].map(id => ({id, message: mail({subject: id, labels: ['DRAFT'], headers: {To: 'x@example.com'}})}));
+    const drafts = ['r-a', 'r-b', 'r-c'].map(id => ({
+        id,
+        message: mail({subject: id, labels: ['DRAFT'], headers: {To: 'x@example.com'}})
+    }));
     const {account, bridge, posts} = setup(t, {drafts});
     const listed = await bridge.listOutlookDrafts(account, {limit: 2});
     assert.deepEqual([listed.count, listed.truncated, listed.drafts.map(d => [d.entryId, d.toEmails])],
@@ -280,19 +344,37 @@ test('a template is kept in its folder, read back, and signed with Gmail’s sig
     assert.equal(folderPath, `\\\\${account}\\Templates`);
     assert.deepEqual(templates.map(x => x.htmlBody), ['<p>Thanks {{SIGNATURE}}</p>', '<p>Old</p>']);
     assert.deepEqual(templates[0].placeholders, ['SIGNATURE']);
-    assert.deepEqual(await bridge.saveTemplateEmail(account, {subject: 'New', htmlBody: '<p>n</p>'}), {folderPath, folderCreated: false});
+    assert.deepEqual(await bridge.saveTemplateEmail(account, {subject: 'New', htmlBody: '<p>n</p>'}), {
+        folderPath,
+        folderCreated: false
+    });
     assert.deepEqual([posts()[0].route, posts()[0].about], ['messages', {labelIds: ['L4']}]);
 
     assert.deepEqual(await bridge.listOutlookSignatures(), [account]);
     await bridge.sendOutlookEmail({
-        emailAccount: account, to: 'a@example.com', subject: 's', templateSubject: 'RateReply', signatureName: account, openDraftWindow: false,
+        emailAccount: account,
+        to: 'a@example.com',
+        subject: 's',
+        templateSubject: 'RateReply',
+        signatureName: account,
+        openDraftWindow: false,
     });
     assert.equal(partOf(posts().at(-1).email, 'text/html'), '<p>Thanks <b>Ops</b></p>');
 });
 
+test('a template saved is not sent mail, so a newer copy can take its place', async t => {
+    const {account, bridge} = setup(t, {labels: LABELS()});
+    await bridge.saveTemplateEmail(account, {subject: 'PreAlertReply', htmlBody: '<p>one</p>'});
+    const {templates: [saved]} = await bridge.readTemplateEmails(account, {subject: 'PreAlertReply'});
+    const {items: [outcome]} = await bridge.deleteOutlookEmails(account, [saved.entryId]);
+    assert.deepEqual([outcome.status, outcome.folderPath], ['deleted', `\\\\${account}\\Templates`]);
+});
+
 test('bounces are matched to what was sent', async t => {
     const bounce = mail({
-        subject: 'Anything', text: 'Your message to bad@example.com failed', headers: {'Content-Type': 'multipart/report; report-type=delivery-status'},
+        subject: 'Anything',
+        text: 'Your message to bad@example.com failed',
+        headers: {'Content-Type': 'multipart/report; report-type=delivery-status'},
     });
     const messages = [bounce, mail({subject: 'Ordinary'}),
         mail({subject: 'Rate', labels: ['SENT'], headers: {To: 'Bad <BAD@example.com>'}}),
@@ -312,6 +394,39 @@ test('an email opens in Gmail, and one that has gone does not', async t => {
     const {account, bridge, opened} = setup(t, {messages: [email]});
     await bridge.openOutlookEmail({entryId: email.id, storeId: account});
     assert.deepEqual(opened, [`https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${email.id}`]);
-    await assert.rejects(bridge.openOutlookEmail({entryId: '1a0000000000eeee', storeId: account}), error => error.code === 'NOT_FOUND');
+    await assert.rejects(bridge.openOutlookEmail({
+        entryId: '1a0000000000eeee',
+        storeId: account
+    }), error => error.code === 'NOT_FOUND');
     assert.equal(opened.length, 1);
+});
+
+test('a reply can come from another mailbox signed in to, outside the thread', async t => {
+    const original = mail({subject: 'Hi'});
+    const {account, requests, posts} = setup(t, {messages: [original]});
+    const both = createGmailBridge({accounts: () => [account, 'office@example.com'], accessToken: a => a});
+    const {to} = await both.replyOutlookEmail({
+        emailAccount: 'office@example.com',
+        entryId: original.id,
+        storeId: account,
+        htmlBody: '<p>x</p>',
+        openDraftWindow: false,
+    });
+    assert.equal(to, 'jo@example.com');
+    assert.deepEqual(posts()[0].about, {message: {}});
+    assert.ok(requests.some(r => r.route === `messages/${original.id}`));
+});
+
+test('a folder looked at again asks only for its list, and a deleted email is still gone', async t => {
+    const messages = [mail({subject: 'one'}), mail({subject: 'two'})];
+    const {account, bridge, requests} = setup(t, {labels: LABELS(), messages});
+    const first = await bridge.readInboxEmails(account);
+    const reads = () => requests.filter(r => /^messages\/\w/.test(r.route)).length;
+    assert.equal(reads(), 2);
+    messages.unshift(mail({subject: 'three'}));
+    assert.deepEqual((await bridge.readInboxEmails(account)).map(e => e.subject), ['three', 'one', 'two']);
+    assert.equal(reads(), 3);
+    messages.splice(1, 1);
+    assert.deepEqual((await bridge.readInboxEmails(account)).map(e => e.subject), ['three', 'two']);
+    await assert.rejects(bridge.readEmailBody(first[0]), error => error.code === 'NOT_FOUND');
 });

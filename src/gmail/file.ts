@@ -216,6 +216,13 @@ export async function readTemplateEmails(access: GmailAccess, request: ReadTempl
     return { folderFound: true, folderPath: folder.path, templates, availableFolders: [] };
 }
 
+/**
+ * Who a saved template is from. Gmail files an email added to a mailbox under Sent as
+ * well when it's from the mailbox's own address, and as sent mail it would be kept from
+ * being deleted when a newer copy takes its place. `.invalid` is no one's, by design.
+ */
+const TEMPLATE_SENDER = '"Email template" <template@mail.invalid>';
+
 export async function saveTemplateEmail(access: GmailAccess, request: SaveTemplateRequest): Promise<SaveTemplateResult> {
     const session = await openSession(access, request.account, 'standard');
     const top = await readFolders(session);
@@ -225,7 +232,7 @@ export async function saveTemplateEmail(access: GmailAccess, request: SaveTempla
         created: false
     } : await makeFolder(session, top, [request.folder]);
     const raw = composeMessage({
-        from: session.account,
+        from: TEMPLATE_SENDER,
         to: [],
         cc: [],
         bcc: [],

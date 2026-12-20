@@ -84,7 +84,7 @@ export async function resolveSignatureHtml(
     const signatureHtml = await deps.readOutlookSignatureHtml(name);
     if (signatureHtml.trim() === '') {
         const available = (await deps.listOutlookSignatures()).join(', ') || '(none)';
-        throw new NotFoundError('signature', `Outlook signature '${name}' not found. Signatures on this machine: ${available}.`);
+        throw new NotFoundError('signature', `Signature '${name}' not found. The ones there are: ${available}.`);
     }
     return innerBodyHtml(signatureHtml);
 }

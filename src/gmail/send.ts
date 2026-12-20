@@ -159,10 +159,9 @@ async function partBytes(session: GmailSession, messageId: string, part: GmailPa
 
 export async function replyOutlookEmail(access: GmailAccess, request: ReplyRequest): Promise<ReplyEmailResult> {
     const session = await openSession(access, request.account, 'standard');
-    // Only this mailbox's own: a reply from one mailbox to another's email would leave its thread.
-    const { message } = await fetchEmail(access, {
+    const { session: source, message } = await fetchEmail(access, {
         entryId: request.email.entryId,
-        storeId: session.account
+        storeId: request.email.storeId ?? session.account,
     }, 'standard');
     const people = (name: string): string[] => recipientList(rawHeader(message.payload, name), name);
     const addressOf = (entry: string): string => parseRecipient(entry).address.toLowerCase();
@@ -190,10 +189,11 @@ export async function replyOutlookEmail(access: GmailAccess, request: ReplyReque
         bcc: [],
         subject,
         html: `<html><body>${request.html}${quoted(message)}</body></html>`,
-        inline: await quotedPictures(session, message),
+        inline: await quotedPictures(source, message),
         inReplyTo: messageId,
         references: [header(message.payload, 'references'), messageId].filter(Boolean).join(' '),
-    }, request.disposition, message.threadId);
+        // From another mailbox than the email is in, there's no thread of it to be in.
+    }, request.disposition, source.account === session.account ? message.threadId : undefined);
     return {
         to: to.map(entry => parseRecipient(entry).address).join(', '),
         subject,

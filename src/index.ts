@@ -43,6 +43,16 @@ export type { OutlookBridgeInstance } from './bridge';
 export { createGmailBridge } from './bridge';
 export type { GmailAccess } from './gmail';
 
+// Signing in to Google for those mailboxes, from a desktop app.
+export { createGmailSignIn, GmailSignInError, parseGoogleClient } from './gmail/signIn';
+export type {
+    GmailSignIn,
+    GmailSignInOptions,
+    GmailSignInRecord,
+    GmailSignInStore,
+    GoogleClient,
+} from './gmail/signIn';
+
 // Process-wide settings.
 export { configure } from './runtime';
 export type { BridgeOptions, BridgeDebugEvent, ResolvedConfig } from './runtime';

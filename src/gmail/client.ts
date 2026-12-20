@@ -113,6 +113,9 @@ const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RAT
 
 export type Query = Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
 
+/** Said of a send that ended with no clear answer. */
+const MAY_HAVE_GONE = '. It may have gone through all the same: look in Gmail before trying again';
+
 /** What a request that changes the mailbox carries. */
 interface Payload {
     body: string | Buffer | undefined;
@@ -252,7 +255,7 @@ export class GmailSession {
                     status: 0,
                     reason: '',
                     request,
-                    message: `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : '. It may have gone through all the same: look in Gmail before trying again'}`,
+                    message: `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : MAY_HAVE_GONE}`,
                     cause: error,
                 });
             }
@@ -278,7 +281,8 @@ export class GmailSession {
             if (!busy && (response.status === 401 || response.status === 403)) {
                 throw new PermissionDeniedError(`Google refused access to ${this.account}: ${message}`);
             }
-            throw new GmailApiError({ status: response.status, reason, request, message });
+            const unsure = !repeatable && response.status >= 500 ? MAY_HAVE_GONE : '';
+            throw new GmailApiError({ status: response.status, reason, request, message: message + unsure });
         }
     }
 
