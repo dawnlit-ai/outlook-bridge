@@ -768,8 +768,9 @@ export interface OutlookBridge {
 
     /**
      * Open HTML in an Outlook compose window, wait for the person editing it to
-     * save and close, and return what they saved. Has no timeout; cancel it
-     * with an AbortSignal.
+     * save and close, and return what they saved. Rejects with NOT_FOUND when
+     * the window is closed with nothing saved, or saved with nothing changed.
+     * Has no timeout; cancel it with an AbortSignal.
      */
     editEmailTemplate(label: string, currentHtml: string): Promise<string>;
 }

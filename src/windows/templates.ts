@@ -154,10 +154,79 @@ ConvertTo-Json -Compress -InputObject ([PSCustomObject]@{ folderPath = [string]$
     }
 }
 
+/** How many of a Drafts folder's newest items are looked at for the edit: one saved just now is among them. */
+const NEWEST_DRAFTS = 50;
+
+/**
+ * What the editor below asks of Outlook, for the message it opens.
+ *
+ * The message is known by `$mark`, kept in its billing information, which no
+ * window shows: its subject is on screen to be typed over, and another message
+ * can have the same one. The subject stands in where the mark didn't take.
+ *
+ * Outlook can turn a question away while it asks one of its own, as it does when
+ * an unsaved message is closed. PowerShell then answers $null for a property
+ * rather than failing, so no answer is never taken for "no".
+ */
+const EDITOR_PS = `
+function Test-OutlookRuns { return @($outlookProcesses | Where-Object { -not $_.HasExited }).Count -gt 0 }
+function Test-IsEdit($item) {
+    if ($byMark) { return [string]$item.BillingInformation -eq $mark }
+    return [string]$item.Subject -eq $subject
+}
+# A window that won't say what it shows is taken for the compose window, unless as
+# many wouldn't before it was opened. So is every window while Outlook, still
+# running, won't say which there are.
+function Test-EditOpen {
+    $inspectors = $outlook.Inspectors
+    if ($null -eq $inspectors) { return Test-OutlookRuns }
+    $silent = 0
+    foreach ($inspector in $inspectors) {
+        $item = $inspector.CurrentItem
+        if ($null -eq $item -or $null -eq $item.Class) { $silent++ } elseif (Test-IsEdit $item) { return $true }
+    }
+    return $silent -gt $silentBefore
+}
+# The edit is saved in the default mailbox's Drafts, or in those of the account it
+# was written from. One there before under the same subject isn't it.
+function Get-EditDrafts {
+    $folders = @([PSCustomObject]@{ folder = $ns.GetDefaultFolder(${psInt(FolderId.Drafts)}) })
+    foreach ($a in $ns.Accounts) {
+        try { $folders += [PSCustomObject]@{ folder = $a.DeliveryStore.GetDefaultFolder(${psInt(FolderId.Drafts)}) } } catch {}
+    }
+    $seen = @{}
+    foreach ($entry in $folders) {
+        try {
+            $key = "$($entry.folder.StoreID)|$($entry.folder.EntryID)"
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $items = $entry.folder.Items
+            $items.Sort('[LastModificationTime]', $true)
+            $last = [Math]::Min([int]$items.Count, ${psInt(NEWEST_DRAFTS)})
+        } catch { continue }
+        for ($i = 1; $i -le $last; $i++) {
+            try {
+                $draft = $items.Item($i)
+                $id = [string]$draft.EntryID
+                $itsMark = [string]$draft.BillingInformation
+                $isEdit = $itsMark -eq $mark
+                if (-not $itsMark -and [string]$draft.Subject -eq $subject) { $isEdit = $knownIds -notcontains $id }
+                if ($isEdit) { [PSCustomObject]@{ id = $id; item = $draft; modified = $draft.LastModificationTime } }
+            } catch {}
+        }
+    }
+}
+`;
+
 /**
  * Open a compose window pre-filled with the HTML, wait for it to close, and
- * return what was saved (Ctrl+S) — or, failing a save, the body as it last
- * stood while the window was open. Leftover editor drafts are removed.
+ * return the saved draft's HTML: saved with Ctrl+S, or by answering Outlook's own
+ * "save changes?" prompt on close.
+ *
+ * Only what was saved is read. A body that wasn't is one its writer chose not to
+ * keep, so it is never taken off the screen instead: backing out of an edit has
+ * to leave the template as it was. Nor is a draft saved with nothing changed an
+ * edit. The editor's drafts are removed, so none pile up.
  */
 export async function editEmailTemplate(request: EditTemplateRequest): Promise<string> {
     const input = scriptInput('template-input', request.html);
@@ -166,45 +235,54 @@ export async function editEmailTemplate(request: EditTemplateRequest): Promise<s
         await runPowerShell(`${SESSION_PS}
 $subject = ${psString(`${request.label} - Save (Ctrl+S) and close when done`)}
 $outputPath = ${psString(outputFile)}
+$mark = 'outlook-bridge ' + [Guid]::NewGuid().ToString()
+$knownIds = @()
+${EDITOR_PS}
+$knownIds = @(Get-EditDrafts | ForEach-Object { $_.id })
+$silentBefore = 0
+foreach ($inspector in $outlook.Inspectors) {
+    if ($null -eq $inspector.CurrentItem.Class) { $silentBefore++ }
+}
 $mail = $outlook.CreateItem(0)
 $mail.Subject = $subject
+try { $mail.BillingInformation = $mark } catch {}
 $mail.HTMLBody = [IO.File]::ReadAllText(${psString(input.path)}, [Text.Encoding]::UTF8)
+# As Outlook has it before anything is typed, to tell an edit from a save of the same.
+$startBodies = @([string]$mail.HTMLBody)
 $mail.Display()
+$startBodies += [string]$mail.HTMLBody
+$session = (Get-Process -Id $PID).SessionId
+$outlookProcesses = @(Get-Process -Name OUTLOOK -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
 Start-Sleep -Seconds 2
-# Poll until the compose window closes, keeping the last live body as the
-# fallback for an edit that was never saved.
-$liveBody = ''
+$byMark = $true
+try { $byMark = Test-EditOpen } catch {}
+# Poll until the compose window closes, or Outlook does.
 while ($true) {
     Start-Sleep -Milliseconds 700
-    $open = $false
-    try {
-        foreach ($inspector in $outlook.Inspectors) {
-            $current = $null
-            try { $current = $inspector.CurrentItem } catch {}
-            if ($current -ne $null -and [string]$current.Subject -eq $subject) {
-                $open = $true
-                try { $liveBody = [string]$current.HTMLBody } catch {}
-                break
-            }
-        }
-    } catch {}
+    try { $open = Test-EditOpen } catch { $open = Test-OutlookRuns }
     if (-not $open) { break }
 }
-# Prefer the saved draft: it is what the person chose to keep, and it outlives
-# the window. Every editor draft is removed so none pile up in Drafts.
-$savedBody = ''
-try {
-    $draftItems = $ns.GetDefaultFolder(${psInt(FolderId.Drafts)}).Items
-    for ($i = $draftItems.Count; $i -ge 1; $i--) {
-        $draft = $draftItems.Item($i)
-        if ([string]$draft.Subject -eq $subject) {
-            if (-not $savedBody) { try { $savedBody = [string]$draft.HTMLBody } catch {} }
-            try { $draft.Delete() } catch {}
-        }
+# Saving is not instant, so Drafts is watched for a few seconds. An Outlook that was
+# opened only for this quits with its last window, so it may have to be opened
+# again to be asked what was saved.
+$drafts = @()
+for ($look = 0; $look -lt 20 -and $drafts.Count -eq 0; $look++) {
+    if ($look -gt 0) { Start-Sleep -Milliseconds 250 }
+    try {
+        $drafts = @(Get-EditDrafts)
+    } catch {
+        Start-Sleep -Seconds 1
+        try {${SESSION_PS}} catch {}
     }
-} catch {}
-$finalBody = if ($savedBody) { $savedBody } else { $liveBody }
-if ($finalBody) { [IO.File]::WriteAllText($outputPath, $finalBody, [Text.Encoding]::UTF8) }
+}
+if ($drafts.Count -gt 0) {
+    # The newest is the last save.
+    $savedBody = @($drafts | Sort-Object -Property modified -Descending)[0].item.HTMLBody
+    if ($null -eq $savedBody) { throw 'Outlook would not hand over the template that was saved. It is still in Drafts.' }
+    foreach ($draft in $drafts) { try { $draft.item.Delete() } catch {} }
+    # A change of capitals alone is a change.
+    if ($startBodies -cnotcontains $savedBody) { [IO.File]::WriteAllText($outputPath, [string]$savedBody, [Text.Encoding]::UTF8) }
+}
 `, 'interactive');
     } finally {
         input.cleanup();
