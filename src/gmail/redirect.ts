@@ -2,6 +2,7 @@
 // computer's loopback address, as OAuth has a desktop app do it.
 import http from 'http';
 import type { AddressInfo } from 'net';
+import { PermissionDeniedError, TimeoutError } from '../errors';
 
 /** How long the browser has to come back before the sign-in is given up. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
@@ -51,7 +52,7 @@ export async function listenForRedirect(state: string, appName: string): Promise
         } else {
             const detail = (url.searchParams.get('error_description') ?? error ?? 'no code came back').split(/\r?\n/)[0];
             res.end(page(appName, "Sign-in didn't finish", detail));
-            rejectCode(new Error(`Sign-in didn't finish: ${detail}`));
+            rejectCode(new PermissionDeniedError(`Sign-in didn't finish: ${detail}`));
         }
     });
     await new Promise<void>((resolve, reject) => {
@@ -59,7 +60,12 @@ export async function listenForRedirect(state: string, appName: string): Promise
         server.listen(0, '127.0.0.1', resolve);
     });
 
-    const timer = setTimeout(() => rejectCode(new Error('Sign-in timed out: the browser never came back.')), SIGN_IN_TIMEOUT_MS);
+    const timer = setTimeout(() => rejectCode(new TimeoutError({
+        runner: 'gmail',
+        timeoutMs: SIGN_IN_TIMEOUT_MS,
+        script: '',
+        message: 'Sign-in timed out: the browser never came back.',
+    })), SIGN_IN_TIMEOUT_MS);
     return {
         port: (server.address() as AddressInfo).port,
         code,

@@ -31,12 +31,20 @@ export interface ReplyContent {
 
 /**
  * The content of an HTML document's `<body>`, or the input when it isn't a
- * whole document. Signature files and saved templates are both whole documents,
- * and neither may nest its `<html>`/`<body>` inside another email's.
+ * whole document. Signature files, saved templates and an email being quoted are
+ * all whole documents, and none may nest its `<html>`/`<body>` inside another
+ * email's.
+ *
+ * It runs from the first `<body>` to the last `</body>`, each looked for on its own:
+ * one pattern for the pair would read a quoted email, which can be anyone's, all over
+ * again at every `<body>` with no end.
  */
-function innerBodyHtml(html: string): string {
-    const match = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html);
-    return (match ? match[1] : html).trim();
+export function innerBodyHtml(html: string): string {
+    const opened = html.search(/<body/i);
+    const start = opened === -1 ? 0 : html.indexOf('>', opened) + 1;
+    let end = -1;
+    if (start > 0) for (const closing of html.matchAll(/<\/body>/gi)) end = closing.index;
+    return (end >= start ? html.slice(start, end) : html).trim();
 }
 
 /**

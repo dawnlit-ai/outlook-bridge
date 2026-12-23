@@ -59,24 +59,77 @@ export function getFull(session: GmailSession, id: string): Promise<GmailMessage
 }
 
 /**
- * The emails last read for a listing, by mailbox and id, the least recent first. What
- * an email says never changes under its id, so a folder looked at again and again, as
- * one being watched is, costs only its list. Never used to find an email by its id
- * alone: one that has been deleted is still here.
+ * What was last read of each email, by mailbox and id. What an email says never changes
+ * under its id, so what is known of one isn't asked for again. Never used to find an
+ * email by its id alone: one that has been deleted is still here.
  */
-const alreadyRead = new Map<string, GmailMessage>();
-const MAX_ALREADY_READ = 500;
+class AlreadyRead<T> {
+    private readonly emails = new Map<string, T>();
 
-const readKey = (session: GmailSession, id: string): string => `${session.account.toLowerCase()}/${id}`;
+    /** Of more than `max`, the one used longest ago is forgotten. */
+    constructor(private readonly max: number) {
+    }
+
+    get(session: GmailSession, id: string): T | undefined {
+        return this.emails.get(this.key(session, id));
+    }
+
+    /** What is known of an email, or else what `read` finds, known from then on. */
+    async getOr(session: GmailSession, id: string, read: () => Promise<T>): Promise<T> {
+        const key = this.key(session, id);
+        const known = this.emails.get(key) ?? await read();
+        this.emails.delete(key);
+        this.emails.set(key, known);
+        if (this.emails.size > this.max) this.emails.delete(this.emails.keys().next().value!);
+        return known;
+    }
+
+    private key(session: GmailSession, id: string): string {
+        return `${session.account.toLowerCase()}/${id}`;
+    }
+}
+
+/** An email as listings give it. Of its HTML, only the text made from it is kept: a fraction of the size. */
+interface WholeEmail {
+    subject: string;
+    from: { senderName: string; senderEmail: string };
+    to: { names: string; addresses: string };
+    /** In epoch milliseconds. */
+    receivedAt: number;
+    receivedTime: string;
+    attachmentNames: readonly string[];
+    body: string;
+}
+
+/** So a folder looked at again and again, as one being watched is, costs only its list. */
+const wholeEmails = new AlreadyRead<WholeEmail>(2_000);
+
+/** So a search made again reads only the subjects it hasn't had, as does one that ran out of time. */
+const subjects = new AlreadyRead<string>(50_000);
 
 /** An email just listed, in full. */
-async function getListed(session: GmailSession, id: string): Promise<GmailMessage> {
-    const key = readKey(session, id);
-    const message = alreadyRead.get(key) ?? await getFull(session, id);
-    alreadyRead.delete(key);
-    alreadyRead.set(key, message);
-    if (alreadyRead.size > MAX_ALREADY_READ) alreadyRead.delete(alreadyRead.keys().next().value!);
-    return message;
+function readWhole(session: GmailSession, id: string): Promise<WholeEmail> {
+    return wholeEmails.getOr(session, id, async () => {
+        const message = await getFull(session, id);
+        return {
+            subject: header(message.payload, 'subject'),
+            from: senderOf(message),
+            to: recipientsOf(message),
+            receivedAt: Number(message.internalDate),
+            receivedTime: stamp(message),
+            attachmentNames: attachmentNames(message),
+            body: bodyText(message),
+        };
+    });
+}
+
+/** The subject of an email just listed, at a third of the cost of all of it. */
+async function readSubject(session: GmailSession, id: string): Promise<string> {
+    return wholeEmails.get(session, id)?.subject ?? subjects.getOr(session, id, async () => {
+        const { payload } = await session.get<GmailMessage>(
+            `messages/${id}`, { format: 'metadata', metadataHeaders: 'Subject' }, QUOTA_COST.metadata);
+        return header(payload, 'subject');
+    });
 }
 
 /** The ids of a folder's mail since `cutoff` (0 for all of it), newest first. */
@@ -100,11 +153,11 @@ export async function listIds(session: GmailSession, folder: GmailFolder, cutoff
 }
 
 /** Fetch each one, leaving out any deleted since it was listed. */
-export async function fetchAll<T>(
+export async function fetchAll<T, M>(
     session: GmailSession,
     items: readonly T[],
-    fetchOne: (item: T) => Promise<GmailMessage>,
-): Promise<{ item: T; message: GmailMessage }[]> {
+    fetchOne: (item: T) => Promise<M>,
+): Promise<{ item: T; message: M }[]> {
     const found = await session.map(items, async item => {
         try {
             return { item, message: await fetchOne(item) };
@@ -149,25 +202,20 @@ export async function readInboxEmails(access: GmailAccess, request: ReadInboxReq
     const folder = findFolder(await readFolders(session), request.folder, request.folderLabel);
     const outgoing = isOutgoingRoot(request.folder.rootId);
     const ids = await listIds(session, folder, Date.now() - request.daysBack * DAY_MS, request.limit);
-    const found = await fetchAll(session, ids, id => getListed(session, id));
-    return found.map(({ message }) => {
-        const names = attachmentNames(message);
-        const to = outgoing ? recipientsOf(message) : null;
-        const from = senderOf(message);
-        return {
-            entryId: message.id,
-            storeId: session.account,
-            subject: header(message.payload, 'subject'),
-            // Outgoing mail reports who it went TO; "from" is always the mailbox itself.
-            senderName: to ? to.names : from.senderName,
-            senderEmail: to ? to.addresses : from.senderEmail,
-            receivedTime: stamp(message),
-            bodyPreview: request.previewChars > 0 ? bodyText(message).slice(0, request.previewChars) : '',
-            attachmentNames: names,
-            attachmentCount: names.length,
-            folderPath: folder.path,
-        };
-    });
+    const found = await fetchAll(session, ids, id => readWhole(session, id));
+    return found.map(({ item: id, message: email }) => ({
+        entryId: id,
+        storeId: session.account,
+        subject: email.subject,
+        // Outgoing mail reports who it went TO; "from" is always the mailbox itself.
+        senderName: outgoing ? email.to.names : email.from.senderName,
+        senderEmail: outgoing ? email.to.addresses : email.from.senderEmail,
+        receivedTime: email.receivedTime,
+        bodyPreview: email.body.slice(0, request.previewChars),
+        attachmentNames: [...email.attachmentNames],
+        attachmentCount: email.attachmentNames.length,
+        folderPath: folder.path,
+    }));
 }
 
 /**
@@ -201,25 +249,22 @@ export async function searchInboxByFilter(access: GmailAccess, request: SearchRe
     const matchesSubject = subjectTest(request);
     let ids = [...folderOf.keys()];
     if (matchesSubject) {
-        // The subjects first, at a third of the cost of whole emails.
-        const headers = await fetchAll(session, ids, async id => alreadyRead.get(readKey(session, id)) ?? session.get<GmailMessage>(
-            `messages/${id}`, { format: 'metadata', metadataHeaders: 'Subject' }, QUOTA_COST.metadata));
-        ids = headers.filter(h => matchesSubject(header(h.message.payload, 'subject'))).map(h => h.item);
+        const read = await fetchAll(session, ids, id => readSubject(session, id));
+        ids = read.filter(({ message: subject }) => matchesSubject(subject)).map(({ item }) => item);
     }
 
     const matches: InboxSearchMatch[] = [];
-    for (const { item: id, message } of await fetchAll(session, ids, id => getListed(session, id))) {
-        if (Number(message.internalDate) < cutoff) continue;
-        const names = attachmentNames(message);
-        if (request.requireAttachment && names.length === 0) continue;
+    for (const { item: id, message: email } of await fetchAll(session, ids, id => readWhole(session, id))) {
+        if (email.receivedAt < cutoff) continue;
+        if (request.requireAttachment && email.attachmentNames.length === 0) continue;
         matches.push({
             entryId: id,
             storeId: session.account,
-            subject: header(message.payload, 'subject'),
-            ...senderOf(message),
-            receivedTime: stamp(message),
-            body: request.includeBody ? bodyText(message) : '',
-            attachmentNames: names,
+            subject: email.subject,
+            ...email.from,
+            receivedTime: email.receivedTime,
+            body: request.includeBody ? email.body : '',
+            attachmentNames: [...email.attachmentNames],
             folderPath: folderOf.get(id)!.path,
         });
     }

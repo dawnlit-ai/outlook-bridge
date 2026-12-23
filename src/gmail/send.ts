@@ -5,6 +5,7 @@
 import { InvalidRequestError, NotFoundError } from '../errors';
 import { FolderId } from '../mail';
 import { parseRecipient, recipientList } from '../shared/args';
+import { innerBodyHtml } from '../shared/replyBody';
 import type {
     AccountRequest,
     Disposition,
@@ -22,8 +23,9 @@ import type {
     SendDraftsResult,
     SendEmailResult,
 } from '../types';
-import { type GmailAccess, type GmailSession, QUOTA_COST } from './client';
+import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage, type FilePart, fileToAttach, type OutgoingEmail } from './compose';
+import { elements } from './htmlText';
 import { readFolders } from './labels';
 import {
     attachmentNames,
@@ -129,10 +131,9 @@ function quoted(message: GmailMessage): string {
         ['Subject', header(message.payload, 'subject')],
     ].filter(([, value]) => value).map(([name, value]) => `<b>${name}:</b> ${escapeHtml(value)}`);
     const html = bodyHtml(message);
-    const inner = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html;
     // Its style sheet comes too, or the original loses its looks.
-    const styles = html.match(/<style\b[\s\S]*?<\/style\s*>/gi)?.join('') ?? '';
-    const original = inner.trim() || escapeHtml(bodyText(message)).replace(/\r?\n/g, '<br>');
+    const styles = [...elements(html, 'style')].map(({ start, end }) => html.slice(start, end)).join('');
+    const original = innerBodyHtml(html) || escapeHtml(bodyText(message)).replace(/\r?\n/g, '<br>');
     return `<br><div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0 0 0">${lines.join('<br>')}</div><br>`
         + `${styles}<div>${original}</div>`;
 }
@@ -285,6 +286,7 @@ async function eachDraft(
             await act(draft);
             done++;
         } catch (error) {
+            if (isCutOff(error)) throw error;
             failed.push({ entryId, subject: '', error: error instanceof Error ? error.message : String(error) });
         }
     }

@@ -5,7 +5,14 @@
 // with no answer may have gone, and must not go twice.
 import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
-import { AbortedError, GmailApiError, NotFoundError, PermissionDeniedError, TimeoutError } from '../errors';
+import {
+    AbortedError,
+    GmailApiError,
+    NotFoundError,
+    OutlookError,
+    PermissionDeniedError,
+    TimeoutError
+} from '../errors';
 import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
@@ -76,10 +83,11 @@ export function book(bookings: Booking[], units: number, now: number): number {
     while (bookings.length > 0 && bookings[0].at <= now - MINUTE_MS) bookings.shift();
     // Never ahead of one already waiting, so requests go out in the order made.
     let at = Math.max(now, bookings.at(-1)?.at ?? 0);
-    let spent = bookings.reduce((sum, b) => sum + (b.at > at - MINUTE_MS ? b.units : 0), 0);
-    for (const booking of bookings) {
+    const counted = bookings.filter(b => b.at > at - MINUTE_MS);
+    let spent = counted.reduce((sum, b) => sum + b.units, 0);
+    // Then as the oldest pass out of the minute, until enough of them have.
+    for (const booking of counted) {
         if (spent + units <= UNITS_PER_MINUTE) break;
-        if (booking.at <= at - MINUTE_MS) continue;
         at = booking.at + MINUTE_MS;
         spent -= booking.units;
     }
@@ -89,16 +97,6 @@ export function book(bookings: Booking[], units: number, now: number): number {
 
 /** Each mailbox's last minute of requests, and those waiting. */
 const booked = new Map<string, Booking[]>();
-
-/** Wait until `account` can afford `units`. */
-async function afford(account: string, units: number, signal: AbortSignal): Promise<void> {
-    const key = account.toLowerCase();
-    let bookings = booked.get(key);
-    if (!bookings) booked.set(key, bookings = []);
-    const now = Date.now();
-    const wait = book(bookings, units, now) - now;
-    if (wait > 0) await sleep(wait, undefined, { signal });
-}
 
 // ── Requests ─────────────────────────────────────────────────────────────
 
@@ -112,6 +110,9 @@ const MAX_TRIES = 6;
 const RATE_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED']);
 
 export type Query = Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
+
+/** The longest a timer can be set for: about 25 days. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Said of a send that ended with no clear answer. */
 const MAY_HAVE_GONE = '. It may have gone through all the same: look in Gmail before trying again';
@@ -139,16 +140,25 @@ function googleError(body: unknown, status: number): GoogleError {
     };
 }
 
+/**
+ * Whether an operation was ended before its work was, by its caller or by its time
+ * running out. A batch stops at that, where one bad item is only reported.
+ */
+export const isCutOff = (error: unknown): boolean => error instanceof AbortedError || error instanceof TimeoutError;
+
 /** One operation's requests to one mailbox, sharing a time budget. */
 export class GmailSession {
     private readonly signal: AbortSignal;
     private readonly timeoutMs: number;
+    private readonly outOfTime = new AbortController();
+    private timer: NodeJS.Timeout | undefined;
     private token: Promise<string> | undefined;
 
     constructor(readonly account: string, private readonly access: GmailAccess, budget: RunBudget) {
+        const { signal } = getConfig();
         this.timeoutMs = timeoutFor(budget);
-        const signals = [getConfig().signal, this.timeoutMs ? AbortSignal.timeout(this.timeoutMs) : undefined];
-        this.signal = AbortSignal.any(signals.filter(s => s !== undefined));
+        this.signal = AbortSignal.any(signal ? [signal, this.outOfTime.signal] : [this.outOfTime.signal]);
+        this.endIn(this.timeoutMs);
     }
 
     /** GET `path` below the mailbox, as JSON. A 404 is a NOT_FOUND email. */
@@ -215,7 +225,9 @@ export class GmailSession {
             reportRun({ runner: 'gmail', script: request, durationMs: Date.now() - startedAt });
             return result;
         } catch (caught) {
-            const error = this.classify(caught, request);
+            // Ended while it waited its turn, or for a token: Google never had it. What was
+            // ended after that is an error of the package's own already.
+            const error = this.signal.aborted && !(caught instanceof OutlookError) ? this.cutOff(request) : caught;
             reportRun({
                 runner: 'gmail',
                 script: request,
@@ -230,9 +242,9 @@ export class GmailSession {
         const repeatable = payload?.repeatable ?? true;
         let renewed = false;
         for (let attempt = 1; ; attempt++) {
-            await afford(this.account, units, this.signal);
+            await this.afford(units);
             const using = this.token ??= this.freshToken();
-            const token = await using;
+            const token = await this.unlessCutOff(using);
             let response: Response;
             let body: unknown;
             try {
@@ -246,7 +258,7 @@ export class GmailSession {
                 });
                 body = JSON.parse(await response.text() || 'null');
             } catch (error) {
-                if (this.signal.aborted) throw error;
+                if (this.signal.aborted) throw this.cutOff(request, repeatable ? '' : MAY_HAVE_GONE);
                 if (repeatable && attempt < MAX_TRIES) {
                     await this.backOff(attempt);
                     continue;
@@ -267,6 +279,9 @@ export class GmailSession {
                 // Requests refused together share the one renewal.
                 renewed = true;
                 if (this.token === using) this.token = this.freshToken(token);
+                // Waited for here, before a turn is: a sign-in that has lapsed is heard of now,
+                // and not left for no one to catch while the quota has no room.
+                await this.unlessCutOff(this.token!);
                 continue;
             }
             const busy = response.status === 429 || (response.status >= 500 && repeatable)
@@ -290,24 +305,67 @@ export class GmailSession {
         return this.access.accessToken(this.account, rejected);
     }
 
+    /**
+     * Wait until the quota has room for `units`.
+     *
+     * An operation's own budget is there to end a request Google never answers, so it
+     * starts again from when each one may go: a search of a busy mailbox waits its turn
+     * for minutes with nothing wrong. A ceiling its caller set is never moved.
+     */
+    private async afford(units: number): Promise<void> {
+        const key = this.account.toLowerCase();
+        let bookings = booked.get(key);
+        if (!bookings) booked.set(key, bookings = []);
+        const now = Date.now();
+        const wait = book(bookings, units, now) - now;
+        if (getConfig().timeoutMs === undefined) this.endIn(wait + this.timeoutMs);
+        if (wait > 0) await sleep(wait, undefined, { signal: this.signal });
+    }
+
+    /** End the operation `ms` from now, rather than when it was going to. */
+    private endIn(ms: number): void {
+        if (this.timeoutMs === 0) return;
+        clearTimeout(this.timer);
+        // Unreferenced, so it never keeps a finished program running.
+        this.timer = setTimeout(() => this.outOfTime.abort(), Math.min(ms, MAX_TIMER_MS)).unref();
+    }
+
+    /**
+     * What `answer` gives, unless the operation ends first. A token comes from the caller's
+     * own code, which can't be stopped from here, only no longer waited for.
+     */
+    private unlessCutOff<T>(answer: Promise<T>): Promise<T> {
+        return new Promise((resolve, reject) => {
+            const leave = (): void => reject(this.signal.reason);
+            if (this.signal.aborted) leave();
+            this.signal.addEventListener('abort', leave, { once: true });
+            void answer.then(resolve, reject).finally(() => this.signal.removeEventListener('abort', leave));
+        });
+    }
+
     private async backOff(attempt: number, retryAfterSeconds = 0): Promise<void> {
         const step = 1_000 * 2 ** (attempt - 1);
         const wait = Math.max(step + Math.random() * step, (retryAfterSeconds || 0) * 1_000);
         await sleep(wait, undefined, { signal: this.signal });
     }
 
-    /** A cut-off request as the package's own error; anything else as it is. */
-    private classify(error: unknown, request: string): unknown {
-        if (!this.signal.aborted) return error;
+    /** The error for a request the operation ended before the answer to; `after` is what else there is to say. */
+    private cutOff(request: string, after = ''): OutlookError {
         const callers = getConfig().signal;
-        return callers?.aborted
-            ? new AbortedError('gmail', callers.reason)
-            : new TimeoutError({ runner: 'gmail', timeoutMs: this.timeoutMs, script: request });
+        if (callers?.aborted) {
+            return new AbortedError('gmail', callers.reason, `gmail run was aborted by the caller${after}.`);
+        }
+        return new TimeoutError({
+            runner: 'gmail',
+            timeoutMs: this.timeoutMs,
+            script: request,
+            message: `gmail run exceeded its ${this.timeoutMs}ms budget and was killed${after}.`,
+        });
     }
 }
 
 /** What went wrong on the network: fetch says only "fetch failed", and why in its cause. */
-function causeOf(error: unknown): string {
+export function causeOf(error: unknown): string {
     if (!(error instanceof Error)) return String(error);
     return error.cause instanceof Error && error.cause.message ? error.cause.message : error.message;
 }

@@ -28,6 +28,9 @@ export interface BridgeOptions {
      * let each operation use a budget sized for its work — a minute for a
      * lookup, up to ten for purging Deleted Items. `editEmailTemplate` waits on
      * a person and is never timed; cancel it with `signal`.
+     *
+     * On Gmail an operation's own budget starts again with each request, so waiting for
+     * Google's quota never uses it up. A ceiling set here covers that waiting too.
      */
     timeoutMs?: number | null;
     /**

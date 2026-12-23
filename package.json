@@ -42,6 +42,7 @@
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p .",
     "test": "npm run build && node --test \"test/*.test.js\"",
+    "smoke:gmail": "npm run build && node scripts/gmail-smoke.js",
     "prepare": "npm run build"
   },
   "devDependencies": {

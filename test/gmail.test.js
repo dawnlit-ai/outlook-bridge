@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const timers = require('node:timers/promises');
 
-const {createGmailBridge, capabilities, GmailApiError} = require('../dist/index.js');
+const {createGmailBridge, capabilities, GmailApiError, GmailSignInError} = require('../dist/index.js');
 const {book, UNITS_PER_MINUTE} = require('../dist/gmail/client.js');
 const {bodyText, header, recipientsOf, senderOf} = require('../dist/gmail/message.js');
 const {htmlToText} = require('../dist/gmail/htmlText.js');
@@ -427,6 +427,18 @@ test('HTML becomes lines: one a paragraph, one a table row with tabs between cel
     assert.equal(htmlToText('a &lt;b&gt; &bogus; &#0;'), 'a <b> &bogus; &#0;');
 });
 
+test('an email that never closes what it opens takes no longer than another its size', () => {
+    for (const opening of ['<!--', '<style ', '<title>', '<br ', '<p ', '<']) {
+        const startedAt = performance.now();
+        const text = htmlToText(`<p>Rate</p>${opening.repeat(200_000 / opening.length)}`);
+        // It takes milliseconds. Read again from each opening, it took seconds.
+        assert.ok(performance.now() - startedAt < 1_000, opening);
+        assert.match(text, /^Rate/);
+    }
+    // What has an end is still found among what hasn't.
+    assert.equal(htmlToText('<title>x<style>p{}</style>a<!-- b --><!-- c<br>d<p'), 'xa<!-- c\nd<p');
+});
+
 // ── Requests ─────────────────────────────────────────────────────────────
 
 test('a token Google refuses is replaced once, for every request refused with it', async t => {
@@ -535,6 +547,105 @@ test('requests are booked so that no minute goes over the quota, in the order ma
     }
     assert.equal(book(bookings, 60, now + 600_000), now + 600_000);
     assert.equal(bookings.length, 1, 'what is over a minute old is forgotten');
+});
+
+test('a request waits only until there is room for it, whatever those before it cost', () => {
+    const bookings = [...Array.from({length: 269}, () => ({at: 0, units: 20})), {at: 59_000, units: 20}];
+    assert.equal(book(bookings, 60, 59_500), 60_000);
+});
+
+/**
+ * What `call` comes to on a clock of its own, which moves on once every request that
+ * can be answered has been. `requests` is the list fakeGmail gave.
+ */
+async function onFastClock(t, requests, call) {
+    let settled = false;
+    const outcome = call().finally(() => {
+        settled = true;
+    });
+    outcome.catch(() => undefined);
+    while (!settled) {
+        for (let quiet = 0, seen = -1; quiet < 5; quiet = requests.length === seen ? quiet + 1 : 0) {
+            seen = requests.length;
+            await new Promise(setImmediate);
+        }
+        if (!settled) t.mock.timers.tick(5_000);
+    }
+    return outcome;
+}
+
+test('a search takes as long as its quota does, unless its caller set a ceiling, and never reads a subject twice', async t => {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_800_000_000_000});
+    // Five minutes, a search's own budget, is time for about 1,350 subjects.
+    const messages = Array.from({length: 1_700}, (_, i) => mail({subject: `n${i}`}));
+    const requests = fakeGmail(t, {messages});
+    const subjectsRead = () => requests.filter(r => r.query.get('format') === 'metadata').length;
+    const {account, bridge} = gmail();
+    const search = (options = {}) => onFastClock(t, requests, () =>
+        bridge.withOptions(options).searchInboxByFilter(account, {subjectPattern: /^n1699$/}));
+
+    const startedAt = Date.now();
+    await assert.rejects(search({timeoutMs: 120_000}), error => error.code === 'TIMEOUT');
+    assert.equal(Date.now() - startedAt, 120_000);
+    const before = subjectsRead();
+    assert.ok(before > 500 && before < 1_000, `${before} read in two minutes`);
+
+    // Goes on from there, for longer than its budget if it has to.
+    assert.equal((await search()).length, 1);
+    assert.equal(subjectsRead(), 1_700);
+    messages.push(mail({subject: 'new', age: 0}));
+    await search();
+    assert.equal(subjectsRead(), 1_701);
+
+    const other = gmail();
+    const from = Date.now();
+    const found = await onFastClock(t, requests, () => other.bridge.searchInboxByFilter(other.account, {subjectPattern: /^n1699$/}));
+    assert.equal(found.length, 1);
+    assert.equal(Date.now() - from, 360_000, 'a minute more than a search’s own budget');
+});
+
+test('a request Google never answers is still ended, by the budget of what it was for', async t => {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_800_000_000_000});
+    const requests = fakeGmail(t, {
+        answer: (_r, init) => new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        })
+    });
+    const {account, bridge} = gmail();
+    const startedAt = Date.now();
+    await assert.rejects(onFastClock(t, requests, () => bridge.readInboxEmails(account)),
+        error => error.code === 'TIMEOUT' && error.timeoutMs === 120_000);
+    assert.equal(Date.now() - startedAt, 120_000);
+});
+
+test('a token that never comes is given up on when the time is up', async t => {
+    fakeGmail(t);
+    const {account, bridge} = gmail({timeoutMs: 20}, {accessToken: () => new Promise(() => undefined)});
+    const alive = setTimeout(() => undefined, 5_000);
+    await assert.rejects(bridge.readInboxEmails(account), error => error.code === 'TIMEOUT');
+    clearTimeout(alive);
+});
+
+test('a sign-in that lapses is heard of at once, with the quota spent too', async t => {
+    // 5,346 units for the folder and 54 for the labels: all there are for a minute.
+    const labels = Array.from({length: 53}, (_, i) => ({id: `L${i}`, name: `INBOX/${i}`, type: 'user'}));
+    fakeGmail(t, {
+        labels, messages: Array.from({length: 89}, (_, i) => mail({subject: `n${i}`})),
+        answer: ({route}) => {
+            if (route === 'labels/L52') return new Response('{"error":{"message":"Invalid Credentials"}}', {status: 401});
+            return route.startsWith('labels/') ? new Response('{"messagesTotal":3}') : undefined;
+        },
+    });
+    const {account, bridge} = gmail({}, {
+        accessToken: async (_account, rejected) => {
+            if (rejected) throw new GmailSignInError('It has lapsed.');
+            return 'token';
+        }
+    });
+    await bridge.readInboxEmails(account, {limit: 89});
+    const startedAt = Date.now();
+    await assert.rejects(bridge.listInboxFolders(account), /It has lapsed/);
+    assert.ok(Date.now() - startedAt < 5_000);
 });
 
 // ── Read-only ────────────────────────────────────────────────────────────

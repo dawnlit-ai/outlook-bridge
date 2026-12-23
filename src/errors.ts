@@ -16,7 +16,7 @@
  * - `INVALID_REQUEST` — the arguments can't produce a call.
  * - `PERMISSION_DENIED` — macOS privacy control, or Google, kept the package from what it needed.
  * - `SCRIPT_FAILED` — the automation script ran and failed.
- * - `API_FAILED` — the Gmail API refused a request or couldn't be reached.
+ * - `API_FAILED` — the Gmail API, or Google's sign-in, refused a request or couldn't be reached.
  * - `OUTPUT_TOO_LARGE` — the script printed more than `maxBufferBytes` and was killed.
  * - `TIMEOUT` — the run exceeded its time budget and was killed.
  * - `ABORTED` — the caller's AbortSignal fired.
@@ -161,7 +161,7 @@ export class ScriptError extends OutlookError {
     }
 }
 
-/** The Gmail API refused a request, or couldn't be reached. */
+/** The Gmail API, or Google's sign-in, refused a request or couldn't be reached. */
 export class GmailApiError extends OutlookError {
     /** The HTTP status; 0 when no answer came. */
     readonly status: number;
@@ -202,8 +202,8 @@ export class TimeoutError extends OutlookError {
     readonly timeoutMs: number;
     readonly script: string;
 
-    constructor(init: { runner: ScriptRunner; timeoutMs: number; script: string }) {
-        super('TIMEOUT', `${init.runner} run exceeded its ${init.timeoutMs}ms budget and was killed.`);
+    constructor(init: { runner: ScriptRunner; timeoutMs: number; script: string; message?: string }) {
+        super('TIMEOUT', init.message ?? `${init.runner} run exceeded its ${init.timeoutMs}ms budget and was killed.`);
         this.runner = init.runner;
         this.timeoutMs = init.timeoutMs;
         this.script = init.script;
@@ -214,8 +214,8 @@ export class TimeoutError extends OutlookError {
 export class AbortedError extends OutlookError {
     readonly runner: ScriptRunner;
 
-    constructor(runner: ScriptRunner, reason?: unknown) {
-        super('ABORTED', `${runner} run was aborted by the caller.`, { cause: reason });
+    constructor(runner: ScriptRunner, reason?: unknown, message = `${runner} run was aborted by the caller.`) {
+        super('ABORTED', message, { cause: reason });
         this.runner = runner;
     }
 }

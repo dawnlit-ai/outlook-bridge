@@ -180,7 +180,10 @@ const NOTHING_SAVED = null;
 test('the Windows editor returns what was saved, and only that', {skip, concurrency: true}, async t => {
     const cases = {
         'an edit saved with Ctrl+S': async label => {
-            const {html, left} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']]);
+            const {
+                html,
+                left
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']]);
             assert.equal(html, '<p>Hi Jo</p>');
             assert.deepEqual(left, [], 'the editor\'s draft is removed');
         },
@@ -220,7 +223,10 @@ test('the Windows editor returns what was saved, and only that', {skip, concurre
             assert.deepEqual(left, []);
         },
         'a draft saved in another account\'s Drafts': async label => {
-            const {html, left} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit $other`], [6000, 'Close-Edit']]);
+            const {
+                html,
+                left
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit $other`], [6000, 'Close-Edit']]);
             assert.equal(html, '<p>Hi Jo</p>');
             assert.deepEqual(left, []);
         },
@@ -234,7 +240,10 @@ test('the Windows editor returns what was saved, and only that', {skip, concurre
             assert.deepEqual(saved.left, ['<p>Left over</p>']);
         },
         'a window an earlier edit left open does not hold it up': async label => {
-            const {html, clock} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
+            const {
+                html,
+                clock
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
                 `[void](Open-Window ([PSCustomObject]@{ Class = 43; Subject = '${TITLE(label)}'; BillingInformation = 'outlook-bridge another' }) $false)`);
             assert.equal(html, '<p>Hi Jo</p>');
             assert.ok(clock < 10_000, `took ${clock} ms`);
@@ -254,13 +263,20 @@ test('the Windows editor returns what was saved, and only that', {skip, concurre
             assert.equal(html, '<p>Asked</p>');
         },
         'another window that never says does not hold it up': async label => {
-            const {html, clock} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
+            const {
+                html,
+                clock
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
                 '[void](Open-Window ([PSCustomObject]@{ Class = 43 }) $true)');
             assert.equal(html, '<p>Hi Jo</p>');
             assert.ok(clock < 10_000, `took ${clock} ms`);
         },
         'Outlook quitting with its window leaves what was saved to be read': async label => {
-            const {html, opened, left} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Stop-Outlook']]);
+            const {
+                html,
+                opened,
+                left
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Stop-Outlook']]);
             assert.equal(html, '<p>Hi Jo</p>');
             assert.equal(opened, 2, 'it is opened again to be asked');
             assert.deepEqual(left, []);
@@ -274,7 +290,10 @@ test('the Windows editor returns what was saved, and only that', {skip, concurre
             );
         },
         'a message that takes no mark is known by its subject': async label => {
-            const {html, left} = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
+            const {
+                html,
+                left
+            } = await edit(label, [[4000, `Write-Edit '<p>Hi Jo</p>'; Save-Edit`], [6000, 'Close-Edit']],
                 '$fake.refusesMark = $true');
             assert.equal(html, '<p>Hi Jo</p>');
             assert.deepEqual(left, []);

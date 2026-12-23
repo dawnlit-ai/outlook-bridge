@@ -4,14 +4,17 @@
 // computer. The app brings the Google Cloud client to sign in through, and keeps
 // what a sign-in gives wherever it keeps secrets; this package writes neither down.
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { InvalidRequestError, PermissionDeniedError } from '../errors';
-import type { GmailAccess } from './client';
+import { AbortedError, GmailApiError, InvalidRequestError, PermissionDeniedError } from '../errors';
+import { causeOf, type GmailAccess } from './client';
 import { listenForRedirect, type PendingRedirect } from './redirect';
 
 // Reading, writing, sending and filing, and Trash, but not deleting for good, which
 // Google refuses with this.
 const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const SCOPES = `openid email ${GMAIL_SCOPE}`;
+
+/** How long Google has to give a token. An operation waiting for one can give up sooner. */
+const TOKEN_TIMEOUT_MS = 30_000;
 
 /** A Google Cloud client of type "Desktop app". */
 export interface GoogleClient {
@@ -111,12 +114,6 @@ interface TokenResponse {
     scope?: string;
 }
 
-class TokenError extends Error {
-    constructor(message: string, readonly code: string) {
-        super(message);
-    }
-}
-
 /** An id token's email. Read, not verified: it came straight from Google over TLS. */
 function emailIn(idToken: string | undefined): string {
     try {
@@ -153,6 +150,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
 
     async function requestToken(params: Record<string, string>): Promise<TokenResponse> {
         const { clientId, clientSecret } = await requireClient();
+        const request = 'POST /token';
         let res: Response;
         try {
             res = await fetch('https://oauth2.googleapis.com/token', {
@@ -162,17 +160,28 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                     ...(clientSecret ? { client_secret: clientSecret } : {}),
                     ...params,
                 }),
+                signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
             });
         } catch (err) {
-            const why = err instanceof Error ? (err.cause instanceof Error && err.cause.message) || err.message : String(err);
-            throw new Error(`Can't reach Google's sign-in: ${why}`, { cause: err });
+            throw new GmailApiError({
+                status: 0,
+                reason: '',
+                request,
+                message: `Can't reach Google's sign-in: ${causeOf(err)}`,
+                cause: err,
+            });
         }
         const body = await res.json().catch(() => ({})) as Partial<TokenResponse> & {
             error?: string;
             error_description?: string;
         };
         if (!res.ok || !body.access_token) {
-            throw new TokenError(`Google's sign-in refused: ${body.error_description || body.error || `HTTP ${res.status}`}`, body.error ?? '');
+            throw new GmailApiError({
+                status: res.status,
+                reason: body.error ?? '',
+                request,
+                message: `Google's sign-in refused: ${body.error_description || body.error || `HTTP ${res.status}`}`,
+            });
         }
         return body as TokenResponse;
     }
@@ -191,7 +200,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
         await store.remove(email);
     }
 
-    const cancelSignIn = (): void => pending?.cancel(new Error('Sign-in cancelled.'));
+    const cancelSignIn = (): void => pending?.cancel(new AbortedError('gmail', undefined, 'Sign-in cancelled.'));
 
     return {
         open: url => options.open(url),
@@ -212,7 +221,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                     refresh_token: record.refreshToken,
                 }));
             } catch (err) {
-                if (!(err instanceof TokenError) || err.code !== 'invalid_grant') throw err;
+                if (!(err instanceof GmailApiError) || err.reason !== 'invalid_grant') throw err;
                 // Revoked, six months unused, or the password changed: no use keeping it.
                 if ((await find(email))?.id === record.id) await signOut(email);
                 throw new GmailSignInError(`The Google sign-in for ${email} has lapsed. Sign in to it again.`);
@@ -252,15 +261,15 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                     code_verifier: verifier,
                 });
                 const signedIn = emailIn(tokens.id_token);
-                if (!signedIn) throw new Error("Google didn't say which mailbox was signed in to.");
+                if (!signedIn) throw new GmailSignInError("Google didn't say which mailbox was signed in to.");
                 if (email && keyOf(signedIn) !== keyOf(email)) {
-                    throw new Error(`You signed in to ${signedIn}, not ${email}. Try again and choose ${email}.`);
+                    throw new GmailSignInError(`You signed in to ${signedIn}, not ${email}. Try again and choose ${email}.`);
                 }
                 if (!tokens.scope?.split(' ').includes(GMAIL_SCOPE)) {
-                    throw new Error(`Google didn't let the app use ${signedIn}'s email. Sign in again, and leave the box for Gmail ticked.`);
+                    throw new GmailSignInError(`Google didn't let the app use ${signedIn}'s email. Sign in again, and leave the box for Gmail ticked.`);
                 }
                 if (!tokens.refresh_token) {
-                    throw new Error("Google's sign-in gave no refresh token, so the app couldn't stay signed in.");
+                    throw new GmailSignInError("Google's sign-in gave no refresh token, so the app couldn't stay signed in.");
                 }
                 const record: GmailSignInRecord = {
                     id: randomUUID(),

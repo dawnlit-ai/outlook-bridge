@@ -31,7 +31,7 @@ import type {
     TemplateFolderResult,
     UndeliverableEmail,
 } from '../types';
-import { type GmailAccess, type GmailSession, QUOTA_COST } from './client';
+import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage } from './compose';
 import {
     childNamed,
@@ -142,6 +142,7 @@ export async function moveOutlookEmails(access: GmailAccess, request: MoveReques
             }
             return entryId;
         } catch (error) {
+            if (isCutOff(error)) throw error;
             failed.push({ entryId, subject, error: messageOf(error) });
             return null;
         }
@@ -175,6 +176,7 @@ export async function deleteOutlookEmails(access: GmailAccess, request: DeleteEm
             await trash(session, entryId);
             return { entryId, subject, folderPath, status: 'deleted', reason: '' };
         } catch (error) {
+            if (isCutOff(error)) throw error;
             return { entryId, subject, folderPath, status: 'failed', reason: messageOf(error) };
         }
     });
@@ -299,6 +301,7 @@ export async function cleanUndeliverableEmails(access: GmailAccess, request: Cle
             try {
                 await trash(session, entryId);
             } catch (error) {
+                if (isCutOff(error)) throw error;
                 failed.push({ entryId, subject, error: messageOf(error) });
             }
         });

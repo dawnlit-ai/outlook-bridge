@@ -47,6 +47,18 @@ function partOf(email, type) {
     return Buffer.from(body, 'base64').toString('utf8');
 }
 
+/** No answer until the request is cut off, as `fetch` is. */
+const hang = ({signal}) => new Promise((_resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason));
+});
+
+/** Keep the process going while only a time allowance, which doesn't, is waited for. */
+function stayAlive(t) {
+    const alive = setTimeout(() => undefined, 5_000);
+    t.after(() => clearTimeout(alive));
+}
+
 let nextAccount = 0;
 
 function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}) {
@@ -64,7 +76,7 @@ function setup(t, {labels = [], messages = [], drafts = [], sendAs, answer} = {}
         if (request.upload) Object.assign(request, readUpload(init));
         else if (init.body) request.body = JSON.parse(init.body);
         requests.push(request);
-        const taken = await answer?.(request);
+        const taken = await answer?.(request, init);
         if (taken) return taken;
 
         if (route === 'settings/sendAs') return json({
@@ -239,6 +251,26 @@ test('a send with no clear answer is never made again; one Google turned away is
     assert.equal(posts().length, 3);
 });
 
+test('a send cut off once Google has it says it may have gone; one cut off sooner does not', async t => {
+    stayAlive(t);
+    const send = ({account, bridge}, options) => bridge.withOptions(options).sendOutlookEmail({
+        emailAccount: account,
+        to: 'a@example.com',
+        subject: 's',
+        htmlBody: 'x',
+        sendImmediately: true
+    });
+    const late = setup(t, {answer: (r, init) => r.route === 'messages/send' ? hang(init) : undefined});
+    await assert.rejects(send(late, {timeoutMs: 20}), error => error.code === 'TIMEOUT' && /may have gone/.test(error.message));
+    await assert.rejects(send(late, {signal: AbortSignal.timeout(20)}),
+        error => error.code === 'ABORTED' && /may have gone/.test(error.message));
+    assert.equal(late.posts().length, 2, 'neither made again');
+
+    const early = setup(t, {answer: (r, init) => r.route === 'settings/sendAs' ? hang(init) : undefined});
+    await assert.rejects(send(early, {timeoutMs: 20}), error => error.code === 'TIMEOUT' && !/may have gone/.test(error.message));
+    assert.equal(early.posts().length, 0);
+});
+
 // ── Replying ─────────────────────────────────────────────────────────────
 
 test('a reply stays in its thread, quotes the original with its pictures, and answers whom it should', async t => {
@@ -273,6 +305,20 @@ test('a reply stays in its thread, quotes the original with its pictures, and an
     assert.ok(html.indexOf('Received') < html.indexOf('<b>From:</b> Jo Doe &lt;jo@example.com&gt;'));
     assert.ok(html.includes('<img src="cid:logo@x">'));
     assert.ok(email.includes('Content-ID: <logo@x>'));
+});
+
+test('quoting an email that never closes what it opens takes no longer than another its size', async t => {
+    const original = mail({html: '<body>'.repeat(30_000) + '<style '.repeat(30_000)});
+    const {account, bridge} = setup(t, {messages: [original]});
+    const startedAt = performance.now();
+    await bridge.replyOutlookEmail({
+        emailAccount: account,
+        entryId: original.id,
+        storeId: account,
+        htmlBody: 'x',
+        openDraftWindow: false
+    });
+    assert.ok(performance.now() - startedAt < 1_000);
 });
 
 // ── Drafts ───────────────────────────────────────────────────────────────
@@ -330,6 +376,29 @@ test('received and sent mail is not deleted unless allowed, in a folder of the I
     assert.equal(posts().length, 0);
     assert.deepEqual(await statuses(), ['refused', 'refused', 'deleted']);
     assert.deepEqual(posts().map(p => p.route), [`messages/${template.id}/trash`]);
+});
+
+test('a batch called off, or out of time, rejects as Outlook’s do, and one bad item is only reported', async t => {
+    stayAlive(t);
+    const [first, second] = [mail({}), mail({subject: 'Undeliverable: x'})];
+    const drafts = [{id: 'r-a', message: mail({labels: ['DRAFT']})}, {id: 'r-b', message: mail({labels: ['DRAFT']})}];
+    const {account, bridge, posts} = setup(t, {
+        labels: LABELS(), messages: [first, second], drafts,
+        answer: (r, init) => r.method === 'POST' ? hang(init) : undefined,
+    });
+    const ids = [first.id, second.id];
+    const batches = [
+        b => b.moveOutlookEmails(account, ids, 'Pre-alert'),
+        b => b.deleteOutlookEmails(account, ids, {allowProtected: true}),
+        b => b.cleanUndeliverableEmails(account, {dryRun: false}),
+        b => b.deleteOutlookDrafts(account, ['r-a', 'r-b']),
+        b => b.sendDrafts(account, ['r-a', 'r-b']),
+    ];
+    for (const batch of batches) {
+        await assert.rejects(batch(bridge.withOptions({timeoutMs: 20})), error => error.code === 'TIMEOUT');
+        await assert.rejects(batch(bridge.withOptions({signal: AbortSignal.timeout(20)})), error => error.code === 'ABORTED');
+    }
+    assert.deepEqual(posts().filter(p => p.route === 'drafts/send').map(p => p.body.id), ['r-a', 'r-a'], 'it stops there');
 });
 
 // ── Templates, signatures, bounces ───────────────────────────────────────

@@ -153,8 +153,8 @@ const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
 - **What it needs.** The scope `gmail.modify`; `gmail.readonly` is enough for reading. Every operation works but
   `readSelectedEmail`, `editEmailTemplate` and `purgeDeletedItems`, which reject with `NOT_IMPLEMENTED`;
   `gmail.supports(…)` says so first.
-- **A send is never repeated on a guess.** When one ends with no clear answer it fails, saying the email may have gone.
-  Only what Google said it turned away is tried again.
+- **A send is never repeated on a guess.** When one ends with no clear answer, cut off by a timeout or an abort included,
+  it fails, saying the email may have gone. Only what Google said it turned away is tried again.
 - **Windows are browser tabs.** A draft to review, or an email to open, opens in Gmail through `open`.
 - **A draft's id is Gmail's draft id**, which stays the same while it's edited.
 - **Signatures** are Gmail's, named by the address each signs for.
@@ -166,8 +166,9 @@ const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
 - **Ids are Gmail's message ids.** They stay the same when an email is filed elsewhere. `storeId` is the mailbox's address.
 - **A search is exact, so it reads every subject in its window.** Gmail's own search matches whole words, and would miss
   `Prealerts` for `*pre*alert*`. Google allows a user 6,000 quota units a minute: about 300 subjects, or 100 whole
-  emails. Requests are paced to stay within it, so a wide window over a busy Inbox takes minutes: narrow it with
-  `daysBack` or `includeFolders`, or raise `timeoutMs`.
+  emails. Requests are paced to stay within it, so the first search of a wide window over a busy Inbox takes minutes:
+  narrow it with `daysBack` or `includeFolders`. What was read is remembered while the process runs, so the next search
+  reads only what is new.
 
 ## Configuration
 
@@ -188,7 +189,8 @@ const outlook = createOutlookBridge({
 - **Timeouts.** Unless `timeoutMs` is set, each run gets a budget sized for its work — a minute for a lookup, two for
   composing or reading a folder, five for a mailbox walk or a batch, ten for purging. `timeoutMs` replaces all of them;
   `0` disables timeouts; `null` goes back to the budgets. `editEmailTemplate` waits on a person and is never timed —
-  cancel it with a signal.
+  cancel it with a signal. On Gmail a budget starts again with each request, so waiting for Google's quota never uses it
+  up; a `timeoutMs` covers the whole call, that waiting included.
 - **Instances.** A bridge's settings apply to its own calls only, even when several bridges run at once.
   `outlook.withOptions({ ... })` derives a bridge with some settings changed — which is how a single call gets its own
   budget or cancellation:
@@ -237,7 +239,7 @@ try {
 | `INVALID_REQUEST`      | `InvalidRequestError`      | The arguments can't produce a call — a wrong type, a missing value, a template edited into an unusable state, or a mailbox that can be read but not sent from. |
 | `PERMISSION_DENIED`    | `PermissionDeniedError`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen. The message names the app to give Full Disk Access. For Gmail, Google refused.  |
 | `SCRIPT_FAILED`        | `ScriptError`              | The script ran and failed. Carries `script`, `line`, `stderr`, `runner`, `durationMs`.                                                                         |
-| `API_FAILED`           | `GmailApiError`            | The Gmail API refused a request or couldn't be reached. Carries `status`, `reason`, `request`.                                                                 |
+| `API_FAILED`           | `GmailApiError`            | The Gmail API, or Google's sign-in, refused a request or couldn't be reached. Carries `status`, `reason`, `request`.                                           |
 | `OUTPUT_TOO_LARGE`     | `OutputTooLargeError`      | The script printed more than `maxBufferBytes`.                                                                                                                 |
 | `TIMEOUT`              | `TimeoutError`             | The run exceeded its time budget and was killed. Carries `timeoutMs`.                                                                                          |
 | `ABORTED`              | `AbortedError`             | The caller's `AbortSignal` fired.                                                                                                                              |
@@ -283,7 +285,14 @@ helpers, the error taxonomy, and the generated scripts themselves:
   AppleScript is compiled with `osacompile`, which resolves dictionary terms without opening a session.
 
 What no test covers is the automation itself: that a move really filed the mail, or a reply threaded correctly, is
-verified against a live mailbox.
+verified against a live mailbox. For Gmail there is a script to do it with, in a mailbox you don't mind testing on:
+
+```bash
+npm run smoke:gmail -- test@example.com --client client_secret_….json
+```
+
+It signs in through the browser, sends the mailbox two emails from itself, and replies, drafts, files and deletes there.
+Twice it asks what the browser shows. It changes only what it makes, and puts that in Trash at the end.
 
 ## License
 

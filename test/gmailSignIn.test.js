@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
-const {createGmailSignIn, GmailSignInError, parseGoogleClient} = require('../dist/index.js');
+const {createGmailSignIn, GmailSignInError, OutlookError, parseGoogleClient} = require('../dist/index.js');
 
 const SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const visit = url => new Promise((resolve, reject) => http.get(url, res => {
@@ -101,6 +101,30 @@ test('a sign-in Google says is over is forgotten; one it only could not answer f
     const busy = setup(t, {records: [record], token: () => ({error: 'temporarily_unavailable'})});
     await assert.rejects(busy.google.accessToken('me@example.com'), /refused: temporarily_unavailable/);
     assert.deepEqual(busy.state.records, [record]);
+});
+
+test('whatever keeps a mailbox from being signed in to, or a token from coming, has a code', async t => {
+    const record = {id: '1', refreshToken: 'r', clientId: 'cid', email: 'me@example.com', scope: SCOPE};
+    const failure = async promise => {
+        const error = await promise.then(() => assert.fail('it worked'), e => e);
+        assert.ok(error instanceof OutlookError, String(error));
+        return [error.code, error.status, error.reason].filter(part => part !== undefined);
+    };
+    const back = answer => url => visit(`${url.searchParams.get('redirect_uri')}/?state=${url.searchParams.get('state')}&${answer}`);
+
+    const {google} = setup(t, {records: [record], token: () => ({error: 'invalid_client'})});
+    assert.deepEqual(await failure(google.accessToken('me@example.com')), ['API_FAILED', 400, 'invalid_client']);
+    globalThis.fetch = async () => {
+        throw new TypeError('fetch failed', {cause: new Error('getaddrinfo ENOTFOUND oauth2.googleapis.com')});
+    };
+    assert.deepEqual(await failure(google.accessToken('me@example.com')), ['API_FAILED', 0, '']);
+    await assert.rejects(google.accessToken('me@example.com'), /Can't reach Google's sign-in: getaddrinfo ENOTFOUND/);
+
+    assert.deepEqual(await failure(setup(t, {email: 'other@example.com'}).google.signIn('me@example.com')), ['PERMISSION_DENIED']);
+    assert.deepEqual(await failure(setup(t, {scope: 'openid email'}).google.signIn()), ['PERMISSION_DENIED']);
+    assert.deepEqual(await failure(setup(t, {browse: back('error=access_denied')}).google.signIn()), ['PERMISSION_DENIED']);
+    const waiting = setup(t, {browse: () => waiting.google.cancelSignIn()});
+    assert.deepEqual(await failure(waiting.google.signIn()), ['ABORTED']);
 });
 
 test('a sign-in made through another client, or only for reading, has to be made again', async t => {
