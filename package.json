@@ -1,7 +1,7 @@
 {
   "name": "@dawnlit/outlook-bridge",
-  "version": "2.5.0",
-  "description": "Desktop Outlook automation for Node — read, search, send, reply, file, and template mail by driving the real Outlook client on Windows and macOS.",
+  "version": "2.6.0",
+  "description": "Desktop Outlook automation for Node — read, search, send, reply, file, and template mail by driving the real Outlook client on Windows and macOS, or a Gmail mailbox through Google's API.",
   "license": "Apache-2.0",
   "author": "Dawnlit",
   "homepage": "https://github.com/dawnlit-ai/outlook-bridge#readme",
@@ -14,6 +14,7 @@
   },
   "keywords": [
     "outlook",
+    "gmail",
     "email",
     "automation",
     "powershell",

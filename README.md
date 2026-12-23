@@ -4,6 +4,9 @@ Drive a real, locally installed Outlook client from Node — read and search mai
 attachments, work with signatures and template emails, file and delete messages. No Graph API, no app registration, no
 cloud permissions: this automates the desktop client itself, the way a person would.
 
+A [Gmail](#gmail) mailbox takes the same operations through Google's API instead, with no Outlook installed. That does
+need a Google Cloud client of your own.
+
 - **Windows** — PowerShell and Outlook's COM object model.
 - **macOS** — AppleScript. Requires **legacy** Outlook for Mac: New Outlook implements only a slice of the AppleScript
   dictionary (accounts don't enumerate, the inbox reports no messages), so every call fails with `ACCOUNT_NOT_FOUND`
@@ -24,7 +27,8 @@ cloud permissions: this automates the desktop client itself, the way a person wo
   folder names only and doesn't say which match it would file into. So the dialog is used only when its search finds
   that one folder, and an email bound for a folder that shares a name with another (`Inbox` shares one with *On My
   Computer*'s) fails, naming the folders it found.
-- **Anywhere else** — `capabilities()` reports nothing supported and every call rejects with `UNSUPPORTED_PLATFORM`.
+- **Anywhere else** — Gmail only. For Outlook, `capabilities()` reports nothing supported and every call rejects with
+  `UNSUPPORTED_PLATFORM`.
 
 ## Install
 
@@ -32,7 +36,8 @@ cloud permissions: this automates the desktop client itself, the way a person wo
 npm install @dawnlit/outlook-bridge
 ```
 
-Requires Node 24+ and a real Outlook on the machine running it — this is desktop automation, not a hosted API client.
+Requires Node 24+ and, for all but Gmail, a real Outlook on the machine running it — this is desktop automation, not a
+hosted API client.
 
 ## Usage
 
@@ -150,6 +155,10 @@ const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
   const gmail = createGmailBridge(google);
   ```
 
+- **A sign-in can last only 7 days.** Google ends it that soon while the client's project is *External* and in
+  *Testing*, under *Google Auth Platform → Audience*. *Internal* has no such limit and needs no verification, but only
+  people in your own Google Workspace organization can sign in. Publishing an *External* one takes Google's
+  verification, as `gmail.modify` is a restricted scope.
 - **What it needs.** The scope `gmail.modify`; `gmail.readonly` is enough for reading. Every operation works but
   `readSelectedEmail`, `editEmailTemplate` and `purgeDeletedItems`, which reject with `NOT_IMPLEMENTED`;
   `gmail.supports(…)` says so first.
