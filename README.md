@@ -136,12 +136,7 @@ npm test
 ```
 
 This builds the package and tests it without Outlook. Some tests run only on Windows, or on a Mac with Outlook
-installed. They check the scripts, not what Outlook does with them, so try a change on a real mailbox too. For Gmail
-there is a script for that, which changes only the emails it makes itself:
-
-```bash
-npm run smoke:gmail -- test@example.com --client client_secret_….json
-```
+installed. They check the scripts, not what Outlook does with them, so try a change on a real mailbox too.
 
 The package is CommonJS only, and `import` works with it. Publishing it as ES modules too could load it twice, and then
 `instanceof OutlookError` would miss errors.
