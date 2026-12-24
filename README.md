@@ -1,17 +1,10 @@
 # @dawnlit/outlook-bridge
 
-Drive a real, locally installed Outlook client from Node — read and search mail, send and reply, manage drafts, save
-attachments, work with signatures and template emails, file and delete messages. No Graph API, no app registration, no
-cloud permissions: this automates the desktop client itself, the way a person would.
+Read, search, write and file email from Node, through the Outlook app on the same computer or through Gmail.
 
-A [Gmail](#gmail) mailbox takes the same operations through Google's API instead, with no Outlook installed. That does
-need a Google Cloud client of your own.
-
-- **Windows** — PowerShell and Outlook's COM object model.
-- **macOS** — AppleScript. Requires **legacy** Outlook for Mac: New Outlook implements too little of it, and every call
-  fails there with `ACCOUNT_NOT_FOUND`. A Microsoft 365 mailbox also takes a permission or two, and has limits: see
-  [Outlook for Mac](docs/macos.md).
-- **Anywhere else** — Gmail only. For Outlook, every call rejects with `UNSUPPORTED_PLATFORM`.
+- **Outlook** on Windows, or *legacy* Outlook on a Mac. This works the app itself, so there is nothing to register and
+  no cloud permission to ask for. On a Mac, read [Outlook for Mac](docs/macos.md) first.
+- **Gmail** on any computer, with no Outlook. This needs a Google Cloud client of your own: see [Gmail](docs/gmail.md).
 
 ## Install
 
@@ -19,10 +12,9 @@ need a Google Cloud client of your own.
 npm install @dawnlit/outlook-bridge
 ```
 
-Requires Node 24+ and, for all but Gmail, a real Outlook on the machine running it — this is desktop automation, not a
-hosted API client.
+Needs Node 24 or later.
 
-## Usage
+## Use
 
 ```ts
 import { createOutlookBridge } from '@dawnlit/outlook-bridge';
@@ -30,65 +22,47 @@ import { createOutlookBridge } from '@dawnlit/outlook-bridge';
 const outlook = createOutlookBridge();
 const [account] = await outlook.getAccounts();
 
-const recent = await outlook.listEmails(account, { daysBack: 7, limit: 20 });
-
-// An email can be passed straight back in as the one to act on.
-const email = await outlook.readEmail(recent[0]);
-console.log(email.body); // the sender's own text; the thread it quotes is in email.quoted
+const [email] = await outlook.listEmails(account, { daysBack: 7 });
+console.log(email.subject, email.body);
 
 await outlook.replyToEmail(account, email, {
-    htmlBody: '<p>Thanks — received.</p>',
-    as: 'draft', // file the reply in Drafts without opening a window
+    htmlBody: '<p>Thanks, received.</p>',
+    as: 'draft',
 });
 ```
 
-An operation on a mailbox takes its address first, and one on an email takes the email. Everything else goes in one
-object at the end, with the same defaults and the same validation everywhere. Whatever reads an email returns the same
-`Email`: `body` is the sender's own text and `quoted` the thread below it, both whole. A listing reads them too, unless
-told `includeBody: false`, which leaves both `''` and is lighter.
+A call about a mailbox takes its address first, and a call about one email takes that email. Options go in one object at
+the end. Your editor shows what each call does, with every option and its default.
 
-A search takes what narrows the reading: a subject, a window and folders. Test anything else on what it returns:
+| To                           | Call                                                                                      |
+|------------------------------|-------------------------------------------------------------------------------------------|
+| See mailboxes and folders    | `getAccounts`, `listFolders`                                                              |
+| Read                         | `listEmails`, `searchInbox`, `readEmail`, `readSelectedEmail`, `openEmail`, `locateEmail` |
+| Write                        | `sendEmail`, `replyToEmail`                                                               |
+| Work with drafts             | `listDrafts`, `sendDrafts`, `deleteDrafts`                                                |
+| File                         | `moveEmails`, `deleteEmails`                                                              |
+| Save attachments             | `saveEmailAttachments`                                                                    |
+| Find bounced mail            | `listBounces`, `readBounceReport`                                                         |
+| Use signatures and templates | `listSignatures`, `readSignatureHtml`, `readTemplateEmails`, `saveTemplateEmail`          |
 
-```ts
-const invoices = (await outlook.searchInbox(account, { subjectLike: '*invoice*', daysBack: 30 }))
-    .filter(email => email.attachmentNames.length > 0);
-```
+### Good to know
 
-### Operations
-
-| Area                   | Operations                                                                                                                                                                                                                                                                                                                                                                                              |
-|------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Accounts               | `getAccounts`                                                                                                                                                                                                                                                                                                                                                                                           |
-| Reading                | `listEmails` (the Inbox root, or any folder by name or path), `searchInbox` (walks the whole Inbox tree by subject glob, date window and folders), `readEmail` (one email, by id), `readSelectedEmail`, `openEmail`, `locateEmail` (finds an email again by subject, sender and time once its id has gone stale)                                                                                        |
-| Composing              | `sendEmail` (to/cc/bcc, several attachments, a named signature, from HTML or a saved template), `replyToEmail` (reply or reply-all, from HTML or a saved template). `as` says what becomes of either: `'window'`, the default, opens it for a person to review; `'draft'` files it in Drafts and returns its id; `'send'` sends it                                                                      |
-| Drafts                 | `listDrafts`, `sendDrafts`, `deleteDrafts` (by id, so a caller can later send exactly the drafts it made)                                                                                                                                                                                                                                                                                               |
-| Folders                | `listFolders` (the Inbox's folders, or with `from: 'mailbox'` every mail folder from the top of the mailbox), `moveEmails` (under the Inbox, a well-known folder, or beside the Inbox by full path, `\\mailbox\Processed`; creates a missing destination chain on request), `deleteEmails` (into Deleted Items, from the account's own mailbox only; `dryRun` first shows which emails the ids lead to) |
-| Attachments            | `saveEmailAttachments`                                                                                                                                                                                                                                                                                                                                                                                  |
-| Bounces                | `listBounces` (the bounce-backs in the Inbox; pass their ids to `deleteEmails` to clear them away), `readBounceReport` (which sent messages bounced, and for which recipients)                                                                                                                                                                                                                          |
-| Signatures & templates | `listSignatures`, `readSignatureHtml`, `readTemplateEmails`, `saveTemplateEmail`                                                                                                                                                                                                                                                                                                                        |
-
-Each is documented where it is declared, in `OutlookBridge` (see `dist/types.d.ts`), with every option and default.
-
-### Identifying an email
-
-An `Email` carries an `entryId` and a `storeId`. Operations on one email take an `EmailRef`, any object carrying
-`{ entryId, storeId? }` — so the email itself can be passed back. That is also the reliable way to keep a `storeId` with
-its own `entryId`; the store id is what lets an email resolve in a mailbox other than the default one.
-
-**Ids are not portable between platforms.** Windows returns MAPI EntryIDs; macOS returns Outlook for macOS small integer
-message ids, and has no store id (it reports `''` and ignores one passed in). macOS refuses a Windows EntryID outright,
-with `INVALID_REQUEST`; on Windows a macOS id simply resolves to nothing and fails as `NOT_FOUND`. A batch reports
-either as that item's failure. **Moving an email rewrites its id** on both, so ids saved before a move are stale
-afterward; `moveEmails` gives each email's new id in `movedEmails`. Keep the subject, sender and received time beside a
-saved id, and `locateEmail` finds the email again from them wherever it has moved under the Inbox, on either platform.
-
-Timestamps are local time as `yyyy-MM-dd HH:mm`, which sorts correctly as a string.
+- **`as` decides what happens to an email you write.** `'window'`, the default, opens it for a person to review.
+  `'draft'` saves it in Drafts. `'send'` sends it.
+- **`body` is the sender's own text**, and `quoted` is the thread below it. A listing or search that needs neither is
+  lighter with `includeBody: false`.
+- **Outlook gives an email a new id when it moves.** `moveEmails` returns the new ones. To find an email again later,
+  keep its subject, sender and time too, and give them to `locateEmail`.
+- **Ids don't carry over** between Windows, Mac and Gmail.
+- **Times are local**, as `yyyy-MM-dd HH:mm`.
+- **One bad email doesn't stop a batch.** Moving, deleting and sending drafts list what didn't work in `failed`.
+- **What you pass in is treated as untrusted.** It is checked, and escaped before it goes into a script. A saved
+  attachment gets a safe file name and never replaces a file.
 
 ### Templates
 
-A template email is an ordinary email saved in a mailbox folder (default `Templates`) and edited in Outlook. One template
-can hold several variants of a reply between `[[SECTION]] ... [[/SECTION]]` markers around a shared greeting and
-closing, with `{{PLACEHOLDER}}` tokens:
+A template is an ordinary email saved in a mailbox folder named `Templates`. It can hold several versions of a reply,
+each between `[[NAME]]` and `[[/NAME]]`, and blanks to fill in, such as `{{NOTE}}`:
 
 ```ts
 await outlook.replyToEmail(account, email, {
@@ -99,94 +73,37 @@ await outlook.replyToEmail(account, email, {
 });
 ```
 
-The template, the section, the placeholders and the signature are all resolved inside the package, so a large
-Word-generated template never has to pass through the caller. Composition refuses rather than guesses: a missing section,
-an unknown placeholder, or a marker left unresolved fails with `INVALID_REQUEST` before anything is created.
-
-For tokens of your own in any HTML string, such as `{Name}`, there are `replaceToken`, `removeTokenLine` (removes a token
-together with its table row or paragraph), `findTokens` and `findUnfilledTokens`. They find a token even where Word has
-split it across tags.
+If a version or a blank doesn't match, the call fails and nothing is created. To fill in HTML of your own, use
+`replaceToken`, `removeTokenLine`, `findTokens` and `findUnfilledTokens`.
 
 ## Gmail
-
-A mailbox kept on Google can be reached through the Gmail API instead, on any platform and with no Outlook installed, by
-the same operations with the same results. `createGmailBridge` is for a desktop app, which signs in to each mailbox
-through the browser:
 
 ```ts
 import { createGmailBridge } from '@dawnlit/outlook-bridge';
 
-const gmail = createGmailBridge({
-    appName: 'My app',                // named on the page the browser ends on
-    client: () => client,             // your Google Cloud client, or null while there is none
-    store,                            // where the app keeps each mailbox's sign-in
-    open: url => openInBrowser(url),  // Google's sign-in, and what Outlook would show in a window
-});
-const account = await gmail.signIn();
-const recent = await gmail.listEmails(account, { daysBack: 7 });
+const gmail = createGmailBridge({ appName: 'My app', client: () => client, store, open: openInBrowser });
+const account = await gmail.signIn(); // in the browser, once for each mailbox
 ```
 
-- **Signing in.** `signIn`, `cancelSignIn` and `signOut` are on the bridge, and `getAccounts` lists the mailboxes signed
-  in to. The client is one of type *Desktop app*, and `parseGoogleClient` reads the file Google gives for it. `store` has
-  `load`, `save` and `remove`; what it keeps opens the mailbox, so keep it as a secret.
-- **A sign-in can last only 7 days.** Google ends it that soon while the client's project is *External* and in
-  *Testing*, under *Google Auth Platform → Audience*. *Internal* has no such limit and needs no verification, but only
-  people in your own Google Workspace organization can sign in. Publishing an *External* one takes Google's
-  verification, as the scope a sign-in asks for, `gmail.modify`, is a restricted one.
-- **Every operation works** but `readSelectedEmail`, which rejects with `NOT_IMPLEMENTED`: a browser can't be asked which
-  email it is showing.
-- **A send is never repeated on a guess.** When one ends with no clear answer, cut off by a timeout or an abort included,
-  it fails, saying the email may have gone. Only what Google said it turned away is tried again.
-- **Windows are browser tabs.** A draft to review, or an email to open, opens in Gmail through `open`.
-- **A draft's id is Gmail's draft id**, which stays the same while it's edited.
-- **Signatures** are Gmail's, named by the address each signs for.
-- **Labels are folders.** One named `INBOX/Carriers/CMA` is `\\me@example.com\Inbox\Carriers\CMA`, and any other sits
-  beside the Inbox. Gmail's Sent, Drafts, Spam and Trash are the folders of those roles. An email with two labels is
-  returned once.
-- **A body is made from the email's HTML**, as Outlook makes it, and not from the plain-text version beside it, which can
-  differ: it leaves out the rule above a signature.
-- **Ids are Gmail's message ids.** They stay the same when an email is filed elsewhere. `storeId` is the mailbox's address.
-- **A search is exact, so it reads every subject in its window.** Gmail's own search matches whole words, and would miss
-  `Prealerts` for `*pre*alert*`. Google allows a user 6,000 quota units a minute: about 300 subjects, or 100 whole
-  emails. Requests are paced to stay within it, so the first search of a wide window over a busy Inbox takes minutes:
-  narrow it with `daysBack` or `includeFolders`. What was read is remembered while the process runs, so the next search
-  reads only what is new.
+From there the calls are the same. [Gmail](docs/gmail.md) explains what to pass in and what works differently.
 
-## Configuration
-
-Every call generates a script and runs it under an interpreter. There are two settings: how long a run may take, and how
-to call it off.
+## Settings
 
 ```ts
-import { createOutlookBridge } from '@dawnlit/outlook-bridge';
-
-const outlook = createOutlookBridge({
-    timeoutMs: 120_000, // ceiling on every run (default: a budget sized for each operation)
-    signal,             // an AbortSignal that stops whatever is running
-});
+const outlook = createOutlookBridge({ timeoutMs: 120_000, signal });
 ```
 
-- **Timeouts.** Unless `timeoutMs` is set, each run gets a budget sized for its work — a minute for a lookup, two for
-  composing or reading a folder, five for a mailbox walk or a batch. `timeoutMs` replaces all of them, and `0` disables
-  timeouts. On Gmail a budget starts again with each request, so waiting for Google's quota never uses it up; a
-  `timeoutMs` covers the whole call, that waiting included.
-- **One call's own.** A bridge's settings apply to its own calls only, even when several bridges run at once.
-  `outlook.withOptions({ ... })` derives a bridge with some settings changed — which is how a single call gets its own
-  budget or cancellation. A signal given there works beside one the bridge already had:
+- **`timeoutMs`** is the longest a script may run. Without it, each gets one to five minutes, depending on its work. `0`
+  means no limit.
+- **`signal`**, an `AbortSignal`, stops whatever is running.
 
-  ```ts
-  const controller = new AbortController();
-  cancelButton.onclick = () => controller.abort();
-  await outlook.withOptions({ signal: controller.signal }).searchInbox(account, { daysBack: 365 });
-  // → rejects with ABORTED, interpreter killed
-  ```
-
-- **Debugging.** `OUTLOOK_BRIDGE_DEBUG=1` logs every script to stderr, with how long it took and how it ended.
+To change either for one call, use `outlook.withOptions({ signal }).searchInbox(account)`. To log every script, set the
+environment variable `OUTLOOK_BRIDGE_DEBUG=1`.
 
 ## Errors
 
-Every deliberate failure is an `OutlookError` with a stable `code`. **The codes are the API; the messages are not** —
-branch on `code`, never on message text.
+An expected failure is an `OutlookError`. Go by its `code`, not its message: the codes are stable, and the wording
+isn't.
 
 ```ts
 import { OutlookError } from '@dawnlit/outlook-bridge';
@@ -194,77 +111,40 @@ import { OutlookError } from '@dawnlit/outlook-bridge';
 try {
     await outlook.listEmails(account, { folder: 'Invoices\\2026' });
 } catch (error) {
-    if (!(error instanceof OutlookError)) throw error; // a bug
-    switch (error.code) {
-        case 'ACCOUNT_NOT_FOUND': return askForAccount(error.message);
-        case 'NOT_FOUND':         return report(`${error.kind} missing: ${error.message}`);
-        case 'SCRIPT_FAILED':     return logFailure(error.script, error.line, error.stderr);
-    }
+    if (!(error instanceof OutlookError) || error.code !== 'NOT_FOUND') throw error;
+    console.log(`No such ${error.kind}`);
 }
 ```
 
-| code                   | meaning                                                                                                                                                        | also carries                               |
-|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------|
-| `UNSUPPORTED_PLATFORM` | No Outlook automation exists on this OS.                                                                                                                       |                                            |
-| `NOT_IMPLEMENTED`      | This kind of mailbox has no counterpart for the operation (`readSelectedEmail` on Gmail).                                                                      |                                            |
-| `ACCOUNT_NOT_FOUND`    | No mailbox in the profile matches the address.                                                                                                                 |                                            |
-| `NOT_FOUND`            | A `folder`, `email`, `attachment`, `template`, `signature` or `file` didn't resolve.                                                                           | `kind`                                     |
-| `INVALID_REQUEST`      | The arguments can't produce a call — a wrong type, a missing value, a template edited into an unusable state, or a mailbox that can be read but not sent from. |                                            |
-| `PERMISSION_DENIED`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen: the message names the app to give Full Disk Access. For Gmail, Google refused.  |                                            |
-| `SCRIPT_FAILED`        | The script ran and failed.                                                                                                                                     | `script`, `line`, `stderr`                 |
-| `API_FAILED`           | The Gmail API, or Google's sign-in, refused a request or couldn't be reached.                                                                                  | `script` (the request), `status`, `reason` |
-| `TIMEOUT`              | The run exceeded its time budget and was killed.                                                                                                               | `script`                                   |
-| `ABORTED`              | The caller's `AbortSignal` fired.                                                                                                                              |                                            |
-
-An operation on several items (moving, deleting, sending drafts) doesn't throw for one bad item: it reports each in
-`failed`, a list, beside what it did.
-
-## Security
-
-Caller text ends up inside generated scripts, so the package treats every argument as untrusted:
-
-- Arguments are checked for type at run time — a count must be a finite number, a flag a boolean — before any script
-  is generated, whatever TypeScript believed at compile time.
-- On Windows, caller text only ever appears in single-quoted PowerShell literals, with every quote character PowerShell
-  accepts (including the typographic `‘ ’ ‚ ‛`) escaped. Text that has to appear in a message is referenced through a
-  variable, never interpolated into a double-quoted string where `$(...)` would run. Scripts run from UTF-8 files with a
-  byte-order mark, so non-ASCII text arrives intact.
-- Attachment names come from the sender, so a saved file's name is sanitized — no path separators, reserved device
-  names or characters the file system rejects — and never overwrites an existing file.
-
-## Module format
-
-Published as CommonJS; ESM consumers can use named imports normally. There is deliberately no dual build: the package
-identifies its errors with `instanceof`, and a dual-format package can load two copies of itself into one process.
+| Code                   | What happened                                                                                 |
+|------------------------|-----------------------------------------------------------------------------------------------|
+| `ACCOUNT_NOT_FOUND`    | No mailbox has that address.                                                                  |
+| `NOT_FOUND`            | There is no such folder, email, attachment, template, signature or file. `kind` says which.   |
+| `INVALID_REQUEST`      | The call can't be made as asked.                                                              |
+| `PERMISSION_DENIED`    | macOS or Google refused access. On a Mac, the message names the app to give Full Disk Access. |
+| `TIMEOUT`              | It ran out of time.                                                                           |
+| `ABORTED`              | Your `signal` stopped it.                                                                     |
+| `SCRIPT_FAILED`        | The script failed. `script`, `line` and `stderr` say where and why.                           |
+| `API_FAILED`           | Google refused a request or couldn't be reached. `status` and `reason` say why.               |
+| `NOT_IMPLEMENTED`      | Gmail has nothing like it (`readSelectedEmail`).                                              |
+| `UNSUPPORTED_PLATFORM` | There is no Outlook to work with on this system.                                              |
 
 ## Development
 
 ```bash
-npm run build   # tsc → dist/
-npm test        # build, then node:test
+npm test
 ```
 
-The tests need no Outlook. They cover every operation's validation and defaults against a fake backend, the pure
-helpers, the error taxonomy, and the generated scripts themselves:
-
-- **On Windows**, every PowerShell script every operation generates is put through PowerShell's own parser, with
-  arguments built to break out of a badly escaped literal. The test fails on a syntax error, and on any caller text
-  inside a double-quoted string.
-- **Everywhere**, the AppleScript counterpart: every macOS script is checked for caller text outside its string
-  literals and for the two mistakes compiling can't catch — an assignment to a reserved AppleScript word, a record
-  field read through a nested accessor — and canned script output is decoded into the result shapes Windows returns.
-- **On a Mac**, the hostile argument is also round-tripped through `osascript`, and with Outlook installed every
-  AppleScript is compiled with `osacompile`, which resolves dictionary terms without opening a session.
-
-What no test covers is the automation itself: that a move really filed the mail, or a reply threaded correctly, is
-verified against a live mailbox. For Gmail there is a script to do it with, in a mailbox you don't mind testing on:
+This builds the package and tests it without Outlook. Some tests run only on Windows, or on a Mac with Outlook
+installed. They check the scripts, not what Outlook does with them, so try a change on a real mailbox too. For Gmail
+there is a script for that, which changes only the emails it makes itself:
 
 ```bash
 npm run smoke:gmail -- test@example.com --client client_secret_….json
 ```
 
-It signs in through the browser, sends the mailbox two emails from itself, and replies, drafts, files and deletes there.
-Twice it asks what the browser shows. It changes only what it makes, and puts that in Trash at the end.
+The package is CommonJS only, and `import` works with it. Publishing it as ES modules too could load it twice, and then
+`instanceof OutlookError` would miss errors.
 
 ## License
 
