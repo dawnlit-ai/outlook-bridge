@@ -22,12 +22,12 @@ app running this package, or the terminal or editor it was started from. Without
 ### Writing: as a draft
 
 Outlook offers no way to set the mailbox such an email is sent from, so one can be filed as a draft (`as: 'draft'`) but
-not sent or shown as it is composed. The draft is filed through its compose window, which opens for a moment, and only
-once that window names the mailbox.
+not sent or shown as it is composed. Its compose window opens for a moment, as only that names the mailbox it would be
+sent from, and the draft is kept only when that is the right one.
 
 - **A reply** to mail in the mailbox is from it.
-- **A new email** is from Outlook's default mailbox. From any other it fails with `INVALID_REQUEST`, leaving nothing
-  behind.
+- **A new email** is from Outlook's default mailbox. From any other it fails with `INVALID_REQUEST`, and the draft is
+  deleted: it is then in the mailbox's Deleted Items, or *On My Computer*'s.
 - **With `allowOtherSender`**, a new email is shown all the same, and `sendsFrom` names the mailbox it is from, for the
   person to change in the window.
 

@@ -600,7 +600,7 @@ const COMPOSERS = {
     }),
 };
 
-test('a draft from a mailbox with no account object is filed through its window, once it is from that mailbox', async () => {
+test('a draft from a mailbox with no account object is kept only once its window says it is from that mailbox', async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
         const variable = name === 'replyToEmail' ? 'theReply' : 'newMsg';
         const script = await composedScript([PROFILED_MAILBOX], () => compose({as: 'draft'}));
@@ -611,14 +611,33 @@ test('a draft from a mailbox with no account object is filed through its window,
             new RegExp(`if targetAcct is not missing value then\\s+set account of ${variable} to targetAcct`),
             `${name}: bound only where there is an account object to bind`,
         );
-        assert.match(script, new RegExp(`open ${variable}\\n`), `${name}: filed through its compose window`);
+        assert.match(script, new RegExp(`open ${variable}\\n`), `${name}: shown for its window's title`);
         assert.match(script, /does not end with \(\(character id 8226\) & " " & "someone@example\.com"\)/, `${name}: the window names the sender`);
-        assert.ok(
-            script.indexOf('close window id draftWinId saving no') < script.indexOf('close window id draftWinId saving yes'),
-            `${name}: a draft from another mailbox is closed unsaved before any is saved`,
-        );
         assert.match(script, /Outlook would send this draft from another mailbox than 'someone@example\.com'/, name);
         assert.match(script, /if targetAcct is not missing value then\s+move/, `${name}: an account object still files by move`);
+    }
+});
+
+test('a reply is filed by saving its window, and a new email is made in Drafts, as saving its window would not put it there', async () => {
+    const reply = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.replyToEmail({as: 'draft'}));
+    assert.ok(
+        reply.indexOf('close window id draftWinId saving no') < reply.indexOf('close window id draftWinId saving yes'),
+        'a reply from another mailbox is closed unsaved before any is saved',
+    );
+
+    const email = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendEmail({as: 'draft'}));
+    const made = email.indexOf('make new outgoing message at draftsFolder with properties');
+    assert.match(email, /if targetAcct is missing value then\s+set newMsg to make new outgoing message at draftsFolder with properties/);
+    assert.match(email, /else\s+set newMsg to make new outgoing message with properties/, 'an account object still files by move');
+    assert.ok(email.indexOf('set draftIdsBefore to') < made, 'Drafts is read before it is made there, so as to be seen to gain it');
+    assert.ok(made < email.indexOf('make new to recipient at newMsg'), 'and it is addressed once it is there');
+    assert.doesNotMatch(email, /saving yes/, 'saved from its window, a new email goes to On My Computer');
+    const [refused, kept] = [...email.matchAll(/close window id draftWinId saving no/g)].map(m => m.index);
+    assert.ok(refused < email.indexOf('delete newMsg', refused) && email.indexOf('delete newMsg', refused) < kept,
+        'one another mailbox would send is deleted, and only then is one kept');
+
+    for (const extra of [{as: 'draft'}, {as: 'send'}]) {
+        assert.doesNotMatch(await composedScript([], () => COMPOSERS.sendEmail(extra)), /at draftsFolder/, 'no other email is made in Drafts');
     }
 });
 

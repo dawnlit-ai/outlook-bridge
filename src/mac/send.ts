@@ -27,19 +27,21 @@ import type { ComposeAs, ReplyEmailResult, SendEmailResult } from '../types';
  *
  * A mailbox the dictionary publishes no account object for (see profile.ts)
  * can't be bound, and into its Drafts `move` and `duplicate` do nothing at all.
- * Such a draft is filed the way a person files one instead: opened in its
- * compose window and closed with saving, which puts it in the Drafts of the
- * mailbox Outlook sends it from. That mailbox is named nowhere else — `account`
- * is `missing value` and `sender` is only a header Outlook does not send by —
- * but the window's title ends "• <address>" with it, so that is checked first,
- * and a draft another mailbox would send is closed unsaved, deleted and refused.
+ * A reply is filed there the way a person files one instead: opened in its
+ * compose window and closed with saving. A new email closed that way goes to On
+ * My Computer's Drafts, so it is `madeInDrafts` of the mailbox to begin with, and
+ * only shown. Either way the window comes first, as nothing else names the
+ * mailbox Outlook will send it from — `account` is `missing value` and `sender`
+ * is only a header Outlook does not send by — but the window's title ends
+ * "• <address>" with it. A draft another mailbox would send is closed unsaved,
+ * deleted and refused.
  *
  * Filing rewrites a message's id, so the draft's id is the one Drafts gained.
  * Another draft can land in the same moment — an autosave of a compose window,
  * a sync — and then the subject tells them apart; a tie is left unnamed rather
  * than guessed, since a caller that keeps the id may later send by it.
  */
-function dispose(variable: string, as: ComposeAs, acct: MacAccount): {
+function dispose(variable: string, as: ComposeAs, acct: MacAccount, madeInDrafts = false): {
     prelude: string;
     bind: string;
     action: string;
@@ -60,7 +62,7 @@ ${rootFolderSnippet(acct, 'drafts', 'draftsFolder')}
     try
         set filedSubject to (subject of ${variable}) as string
     end try
-${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount) : `    move ${variable} to draftsFolder`}
+${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount, madeInDrafts) : `    move ${variable} to draftsFolder`}
     -- Bound before the loop, so it walks a local list rather than asking
     -- Outlook for each item in turn.
     set draftIdsAfter to id of every message of draftsFolder
@@ -87,13 +89,13 @@ ${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount) : `    move ${
 /**
  * File `variable` into `draftsFolder` through its compose window, when the probe
  * left `targetAcct` missing; otherwise `move` it, as for any account. See
- * `dispose`. Leaves nothing behind when it fails: a draft this can't file in the
- * right mailbox's Drafts is deleted, so a refused draft can't be sent by hand
- * from the wrong mailbox later.
+ * `dispose`. A draft this can't file in the right mailbox's Drafts is deleted, so
+ * a refused one can't be sent by hand from the wrong mailbox later. It is then in
+ * a Deleted Items folder: the mailbox's, or On My Computer's.
  *
  * Saving is not instant, so Drafts is watched for the draft for a few seconds.
  */
-function fileThroughWindow(variable: string, emailAccount: string): string {
+function fileThroughWindow(variable: string, emailAccount: string, madeInDrafts: boolean): string {
     const notFrom = `${failureTag('INVALID_REQUEST')}Outlook would send this draft from another mailbox than `
         + `'${emailAccount}', so it was not filed. Its compose window read: `;
     return `    if targetAcct is not missing value then
@@ -104,7 +106,7 @@ ${openWindowSnippet(variable, '        ')}
             try
                 delete ${variable}
             end try
-            error "Outlook opened no compose window for the draft, so it could not be filed. Nothing was created."
+            error "Outlook opened no compose window for the draft, so it could not be filed. It was deleted."
         end if
         set winTitle to (name of window id draftWinId) as string
         if winTitle does not end with ((character id 8226) & " " & ${asString(emailAccount)}) then
@@ -114,7 +116,7 @@ ${openWindowSnippet(variable, '        ')}
             end try
             error ${asString(notFrom)} & winTitle
         end if
-        close window id draftWinId saving yes
+        close window id draftWinId saving ${madeInDrafts ? 'no' : 'yes'}
         repeat 20 times
             if (id of every message of draftsFolder) is not draftIdsBefore then exit repeat
             delay 0.25
@@ -168,7 +170,8 @@ ${openWindowSnippet('newMsg', '        ')}
 export async function sendEmail(request: SendRequest): Promise<SendEmailResult> {
     const acct = await resolveMacAccount(request.account);
     const anyMailbox = request.as === 'window' && request.allowOtherSender;
-    const { prelude, bind, action } = dispose('newMsg', request.as, acct);
+    const { prelude, bind, action } = dispose('newMsg', request.as, acct, true);
+    const properties = `{subject:${asString(request.subject)}, content:${asString(request.htmlBody)}}`;
     const lines = [
         ...recipientLines('to', request.to),
         ...recipientLines('cc', request.cc),
@@ -179,7 +182,12 @@ export async function sendEmail(request: SendRequest): Promise<SendEmailResult> 
 tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct, request.as !== 'draft' && !anyMailbox)}
 ${prelude}
-    set newMsg to make new outgoing message with properties {subject:${asString(request.subject)}, content:${asString(request.htmlBody)}}
+${request.as === 'draft' && acct.folderIds ? `    set written to ${properties}
+    if targetAcct is missing value then
+        set newMsg to make new outgoing message at draftsFolder with properties written
+    else
+        set newMsg to make new outgoing message with properties written
+    end if` : `    set newMsg to make new outgoing message with properties ${properties}`}
 ${lines.join('\n')}
 ${anyMailbox ? showFromAnyMailbox(acct.emailAccount) : `${bind}\n${action}`}
     return ${anyMailbox ? 'sendsFrom' : 'filedDraftId'}
