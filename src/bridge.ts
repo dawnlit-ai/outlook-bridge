@@ -1,11 +1,6 @@
-// The public operations, implemented once for every kind of mailbox, and the
-// bridges that carry them.
-//
-// Each operation checks its arguments, applies its defaults, does whatever work
-// is the same everywhere — composing a reply from a template, splitting a body
-// from its quoted thread, choosing where attachments go — and hands a finished
-// request to a backend. Keeping that here means a default, a range or a
-// validation rule can't come to differ between Windows, macOS and Gmail.
+// The public operations, once for every kind of mailbox. Each checks its arguments,
+// applies its defaults, does the work that is the same everywhere, and hands a backend
+// the finished request.
 import fs from 'fs';
 import path from 'path';
 import { windowsBackend } from './windows';
@@ -51,7 +46,6 @@ import {
 } from './runtime';
 import type { ComposeAs, ComposeParams, OutlookBridge } from './types';
 
-/** Every default, stated once. */
 const DEFAULTS = {
     daysBack: 60,
     emailsLimit: 50,
@@ -61,18 +55,16 @@ const DEFAULTS = {
     templatesLimit: 20,
 } as const;
 
-/** The widest window any scan accepts, in days. */
 const MAX_DAYS = 3650;
 
-/** What can become of a composed email; the first is the default, as it sends nothing. */
+/** The first is the default, as it sends nothing. */
 const COMPOSE_AS: readonly [ComposeAs, ...ComposeAs[]] = ['window', 'draft', 'send'];
 
-/** An email or a draft for the caller: its own text apart from the thread it quotes. */
 function splitText<T extends RawEmail | RawDraft>(raw: T): T & { quoted: string } {
     return { ...raw, ...splitQuotedOriginal(raw.body) };
 }
 
-/** Attachment paths as absolute paths to files that exist — Outlook resolves a relative path against its own directory, not the caller's. */
+/** Made absolute because Outlook resolves a relative path against its own directory. */
 function attachmentFiles(value: unknown): string[] {
     return textList(value, 'attachments').map(file => {
         const absolute = path.resolve(file);
@@ -87,7 +79,6 @@ function attachmentFiles(value: unknown): string[] {
     });
 }
 
-/** What a new email and a reply are both written from, checked. */
 function composeContent(account: string, params: Partial<ComposeParams>): ReplyContent {
     return {
         account,
@@ -100,13 +91,11 @@ function composeContent(account: string, params: Partial<ComposeParams>): ReplyC
     };
 }
 
-/** What a bridge does, apart from the settings it does it under. */
 type Operations = Omit<OutlookBridge, 'withOptions'>;
 
 /**
- * The operations over one backend. A null backend is a platform without Outlook
- * automation: every operation rejects with UNSUPPORTED_PLATFORM before looking
- * at its arguments, since nothing about them could make it work.
+ * With no backend, on a platform without Outlook, every operation rejects with
+ * UNSUPPORTED_PLATFORM before looking at its arguments.
  */
 export function createOperations(backendOrNull: Backend | null): Operations {
     const backend = (): Backend => {
@@ -177,8 +166,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 daysBack: Math.min(MAX_DAYS, daysBackFor(wanted.receivedTime, DEFAULTS.daysBack)),
                 subjectLike: subjectPrefilter(wanted.subject),
                 includeFolders: [],
-                // Judging a match reads subjects, senders and times, so the bodies
-                // (the heavy part of a scan) are left behind.
+                // A match is judged without the text, the heavy part of a scan.
                 includeBody: false,
             };
             const accounts = emailAccount
@@ -193,8 +181,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                     matches = await platform.searchInbox({ account, ...search });
                 } catch (error) {
                     if (hasCode(error, 'ABORTED')) throw error;
-                    // One mailbox that can't be read shouldn't decide the answer
-                    // for the rest; only every one failing is an error.
+                    // It is an error only when every mailbox fails.
                     firstFailure ??= error;
                     continue;
                 }
@@ -227,9 +214,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
             if (request.as === 'send' && request.to.length + request.cc.length + request.bcc.length === 0) {
                 throw new OutlookError('INVALID_REQUEST', 'An email sent immediately needs at least one recipient.');
             }
-            // Composed as a reply's body is, from a template or with something
-            // to fill, but kept whole. A body with neither is left as written:
-            // a {{…}} in it is the caller's text, not a placeholder.
+            // With no template and nothing to fill, a {{…}} in the body is the caller's own text.
             const hasPlaceholders = !!templatePlaceholders && Object.keys(templatePlaceholders).length > 0;
             if (templateSubject || templateSection || hasPlaceholders) {
                 request.htmlBody = await composeEmailHtml(content, platform);
@@ -390,14 +375,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
 
 type AnyOperation = (...args: unknown[]) => Promise<unknown>;
 
-/**
- * A bridge over `backend` whose every call runs with `config` in force.
- *
- * The platform code reads settings through `getConfig()`, so the config is put
- * in place around each call rather than passed into it: `withConfig` scopes it
- * to the call's whole async subtree, which is why two bridges with different
- * settings can run concurrently without seeing each other's.
- */
+/** A bridge over `backend` whose every call runs with `config` in force (see `withConfig`). */
 export function createBridge(backend: Backend | null, config: ResolvedConfig): OutlookBridge {
     const operations = Object.entries(createOperations(backend) as unknown as Record<string, AnyOperation>)
         .map(([name, operation]) => [name, (...args: unknown[]) => withConfig(config, () => operation(...args))]);
@@ -407,7 +385,6 @@ export function createBridge(backend: Backend | null, config: ResolvedConfig): O
     };
 }
 
-/** This machine's backend, or null where Outlook can't be automated. */
 function platformBackend(): Backend | null {
     switch (process.platform) {
         case 'win32':
@@ -419,35 +396,20 @@ function platformBackend(): Backend | null {
     }
 }
 
-/**
- * A bridge to the Outlook on this machine. Its settings are its own: no other
- * bridge sees them.
- *
- * ```ts
- * const outlook = createOutlookBridge({ timeoutMs: 30_000 });
- * const recent = await outlook.listEmails('me@example.com', { daysBack: 7 });
- * ```
- */
+/** A bridge to the Outlook on this machine, with settings of its own. */
 export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridge {
     return createBridge(platformBackend(), mergeOptions(DEFAULT_CONFIG, options));
 }
 
-/** A bridge to the Gmail mailboxes signed in to, and signing in and out of them. */
+/** A bridge to Gmail mailboxes, and signing in to them and out. */
 export interface GmailBridge extends OutlookBridge, GmailSignIn {
     withOptions(options: BridgeOptions): GmailBridge;
 }
 
 /**
- * A bridge to Gmail mailboxes through Google's API, with no Outlook involved:
- * the same operations, the same results, on any platform. Labels are presented as
- * Outlook's folders, and what Outlook opens in a window opens in the browser.
- * `readSelectedEmail` has no counterpart there and rejects as NOT_IMPLEMENTED.
- *
- * ```ts
- * const gmail = createGmailBridge({ appName: 'My app', client: () => client, store, open: openInBrowser });
- * const account = await gmail.signIn();
- * const recent = await gmail.listEmails(account, { daysBack: 7 });
- * ```
+ * A bridge to Gmail mailboxes through Google's API: the same operations, on any platform,
+ * with no Outlook. Labels stand in for folders, and what Outlook opens in a window opens
+ * in the browser. `readSelectedEmail` rejects as NOT_IMPLEMENTED.
  */
 export function createGmailBridge(gmail: GmailOptions, options: BridgeOptions = {}): GmailBridge {
     const { access, ...signIn } = createGmailSignIn(gmail);

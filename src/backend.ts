@@ -1,12 +1,6 @@
-// What a platform implements.
-//
-// The public operations (bridge.ts) check every argument, apply every default,
-// and do all the work that is the same on every platform — composing a reply
-// from a template, splitting a body from its quoted thread, choosing where
-// attachments go. What reaches a backend is a request in its final shape: counts
-// are whole numbers in range, strings are trimmed, folders are parsed, and each
-// field the platform's script needs is present. A backend's job is only to turn
-// that request into Outlook automation and its output into the result.
+// What a platform implements. bridge.ts has checked every argument and applied every
+// default, so a request arrives in its final shape: counts in range, strings trimmed,
+// folders parsed.
 import type {
     Bounce,
     ComposeAs,
@@ -26,31 +20,27 @@ import type {
 } from './types';
 
 export interface AccountRequest {
-    /** The mailbox's SMTP address, trimmed. */
+    /** The mailbox's SMTP address. */
     readonly account: string;
 }
 
 /** A folder named by a caller, parsed (see `mailFolderRef`). */
 export interface MailFolderRef {
-    /**
-     * olDefaultFolders id of the well-known root the path starts from, or
-     * `MAILBOX_ROOT` (0) for the top of the mailbox, beside the Inbox.
-     */
+    /** olDefaultFolders id of the folder the path starts from, or `MAILBOX_ROOT` for the top. */
     rootId: number;
-    /** That root as the caller spelled it, for messages: the mailbox, for the top of one. */
+    /** That folder as the caller wrote it, for messages. */
     rootLabel: string;
-    /** Path segments below the root. */
     segments: string[];
 }
 
-/** An email as a backend reads it: `body` is all the text read, the quoted thread still in it. */
+/** An email with its quoted thread still in `body`. */
 export type RawEmail = Omit<Email, 'quoted'>;
 
 /** A draft, likewise. */
 export type RawDraft = Omit<OutlookDraft, 'quoted'>;
 
 export interface SendRequest extends AccountRequest {
-    /** One entry per recipient, each an address or a display-name form. */
+    /** One entry per recipient: an address, or a display-name form. */
     readonly to: readonly string[];
     readonly cc: readonly string[];
     readonly bcc: readonly string[];
@@ -65,7 +55,7 @@ export interface SendRequest extends AccountRequest {
 
 export interface ReplyRequest extends AccountRequest {
     readonly email: EmailRef;
-    /** The HTML to insert above the quoted original, fully composed. */
+    /** What to insert above the quoted original. */
     readonly html: string;
     readonly replyAll: boolean;
     readonly as: ComposeAs;
@@ -88,7 +78,6 @@ export interface SearchRequest extends AccountRequest {
 }
 
 export interface ListFoldersRequest extends AccountRequest {
-    /** Below the Inbox, or from the top of the mailbox. */
     readonly from: 'inbox' | 'mailbox';
 }
 
@@ -117,7 +106,7 @@ export interface SaveAttachmentsRequest {
     readonly email: EmailRef;
     /** Non-empty; matched exactly first, then ignoring case and whitespace. */
     readonly fileNames: readonly string[];
-    /** An existing directory to save into. */
+    /** An existing directory. */
     readonly destDir: string;
 }
 
@@ -144,7 +133,7 @@ export interface ReadTemplatesRequest extends AccountRequest {
     readonly folder: string;
     readonly limit: number;
     readonly includeBody: boolean;
-    /** Only the template with this subject, case-insensitively. */
+    /** Only the template with this subject, ignoring case. */
     readonly subject?: string;
 }
 

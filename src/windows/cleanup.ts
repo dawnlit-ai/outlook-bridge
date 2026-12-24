@@ -1,4 +1,3 @@
-// Deleting mail.
 import { psArray, psBool, runPowerShellJson } from './run';
 import { accountScript, DELIVERY_STORE_PS } from './scripts';
 import { ITEM_FAILURE_PS, itemFailures, record, str, toArray } from './json';
@@ -6,13 +5,9 @@ import type { DeleteEmailsRequest } from '../backend';
 import type { DeleteEmailsResult } from '../types';
 
 /**
- * Delete mail by entry id from anywhere in the account. Delete() moves each item
- * to Deleted Items, so this is recoverable.
- *
- * An entry id is an unsafe key: a stale or wrong one can resolve to a DIFFERENT
- * message. So an id that resolves outside this account's store is refused,
- * `dryRun` reports without deleting, and every email deleted is reported with
- * the subject and folder of the item actually resolved.
+ * Delete() moves an item to Deleted Items, so this is recoverable. A stale id can resolve
+ * to a DIFFERENT email, so one outside this account's store is refused, and each is
+ * reported with the subject and folder it was found with.
  */
 export async function deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}

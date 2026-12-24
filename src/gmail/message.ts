@@ -1,5 +1,4 @@
-// Reading a Gmail message: its headers, its text and its attachments, in the
-// shapes Outlook's own listings have. Pure functions over what the API returns.
+// A Gmail message's headers, text and attachments, in the shapes Outlook's listings have.
 import { parseRecipient, recipientList } from '../shared/args';
 import { htmlToText } from './htmlText';
 
@@ -13,7 +12,6 @@ export interface GmailPart {
     parts?: GmailPart[];
 }
 
-/** A message, as `users.messages.get` returns it. */
 export interface GmailMessage {
     id: string;
     threadId?: string;
@@ -59,26 +57,24 @@ export function header(part: GmailPart | undefined, name: string): string {
     return decodeWords(rawHeader(part, name));
 }
 
-/** One address as the header writes it. With no name it goes by the address, as in Outlook. */
+/** With no name it goes by the address, as in Outlook. */
 function person(entry: string): { name: string; address: string } {
     // Taken apart before it's decoded: a decoded name can hold a comma or a bracket.
     const { name, address } = parseRecipient(entry.replace(/\s+/g, ' ').trim());
     return { name: decodeWords(name.replace(/\\(.)/g, '$1')) || address, address };
 }
 
-/** Who a message is from. */
 export function senderOf(message: GmailMessage): { senderName: string; senderEmail: string } {
     const { name, address } = person(rawHeader(message.payload, 'from'));
     return { senderName: name, senderEmail: address };
 }
 
-/** Who an outgoing message went to, as names and as addresses. */
 export function recipientsOf(message: GmailMessage): { names: string; addresses: string } {
     const to = recipientList(rawHeader(message.payload, 'to'), 'to').map(person);
     return { names: to.map(r => r.name).join('; '), addresses: to.map(r => r.address).join('; ') };
 }
 
-/** Epoch milliseconds as local `yyyy-MM-dd HH:mm`, as every listing stamps its mail. */
+/** In local time, as every listing stamps its mail. */
 export function stamp(message: GmailMessage): string {
     const ms = Number(message.internalDate);
     if (!ms) return '';
@@ -95,9 +91,8 @@ function isAttachment(part: GmailPart): boolean {
 }
 
 /**
- * The message's attachments, in order, images embedded in the text included, as
- * Outlook lists them. An attached email counts as one attachment: what is
- * attached to IT isn't attached to this message.
+ * In order, images embedded in the text included, as Outlook lists them. An attached
+ * email counts as one: what is attached to IT isn't attached to this message.
  */
 export function attachmentParts(message: GmailMessage): GmailPart[] {
     const found: GmailPart[] = [];
@@ -115,7 +110,6 @@ export function attachmentNames(message: GmailMessage): string[] {
 
 // ── Text ─────────────────────────────────────────────────────────────────
 
-/** A text part's bytes as text. */
 function partText(part: GmailPart): string {
     const bytes = Buffer.from(part.body?.data ?? '', 'base64url');
     const charset = /charset="?([^\s";]+)/i.exec(header(part, 'content-type'))?.[1] ?? 'utf-8';
@@ -126,9 +120,9 @@ function partText(part: GmailPart): string {
             return null;
         }
     };
-    // UTF-8 first whatever the part says: text in another charset is all but
-    // never valid UTF-8, while mail labelled wrongly, or converted on the way,
-    // is common. ISO-2022 is the exception, being plain ASCII with escapes.
+    // UTF-8 first whatever the part says: mislabelled mail is common, and text in another
+    // charset is all but never valid UTF-8. ISO-2022 is the exception, being ASCII with
+    // escapes.
     const declared = /^iso-2022/i.test(charset) ? decode(charset, false) : null;
     return declared ?? decode('utf-8', true) ?? decode(charset, false) ?? bytes.toString('latin1');
 }
@@ -144,7 +138,7 @@ function findText(part: GmailPart | undefined, mimeType: string): GmailPart | un
     return undefined;
 }
 
-/** The message's HTML as its sender wrote it; '' when it has none. */
+/** '' when it has none. */
 export function bodyHtml(message: GmailMessage): string {
     const html = findText(message.payload, 'text/html');
     return html ? partText(html) : '';
@@ -158,10 +152,8 @@ export function inlineParts(message: GmailMessage): { part: GmailPart; contentId
 }
 
 /**
- * The message as plain text, made from its HTML when it has any, as Outlook makes
- * it. The plain-text version beside the HTML is the sender's mail program's own
- * idea of the email: it leaves out the rule above a signature, say, which is where a
- * reader of the text would see the email end.
+ * Made from the HTML when there is any, as Outlook makes it. The plain-text version
+ * beside it leaves things out, such as the rule above a signature.
  */
 export function bodyText(message: GmailMessage): string {
     const html = bodyHtml(message);

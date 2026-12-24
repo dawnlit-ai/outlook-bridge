@@ -1,17 +1,11 @@
-// The mailboxes a Windows Outlook profile can reach.
 import { runPowerShellJson } from './run';
 import { SESSION_PS } from './scripts';
 import { strList } from './json';
 
 /**
- * Every mailbox this profile can reach, as SMTP addresses.
- *
- * Walks Accounts AND the top-level store folders, because they are not the same
- * set: a mailbox mounted as a secondary store has no Account object, and an
- * Accounts-only walk would report a profile missing exactly the mailboxes an
- * operator added on purpose. A store contributes only when its name is an
- * address; a data file's store is named whatever it was called ("Archive") and
- * names no mailbox a caller could pass back in.
+ * Walks the top-level stores as well as Accounts, as a mailbox mounted as a secondary
+ * store has no Account object. A store counts only when its name is an address: a data
+ * file's ("Archive") is no mailbox.
  */
 export async function getAccounts(): Promise<string[]> {
     const output = await runPowerShellJson(`${SESSION_PS}

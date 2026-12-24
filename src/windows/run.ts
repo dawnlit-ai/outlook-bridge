@@ -1,9 +1,4 @@
-// Getting a generated script to Windows PowerShell and its output back.
-//
-// Every Windows operation is "build a script, run it, read what it printed",
-// so this module owns the parts nobody should reimplement: how a script is
-// wrapped and run, how a failure is read back out of it, and the escaping rules
-// for putting caller text into a script safely.
+// Running a generated script under Windows PowerShell.
 import fs from 'fs';
 import { OutlookError, unsupportedPlatform } from '../errors';
 import { removeTempFile, type RunBudget, tempFile } from '../runtime';
@@ -14,48 +9,35 @@ const RUNNER = 'powershell' as const;
 /** Opens the line a script's catch block writes its failure on. */
 const FAILURE_MARKER = '@@outlook-bridge-failure@@';
 
-/** Refuse before writing or running a script when this isn't Windows. */
 function requireWindows(): void {
     if (process.platform !== 'win32') throw unsupportedPlatform();
 }
 
 // ── Escaping ─────────────────────────────────────────────────────────────
 //
-// Caller text goes into a script ONLY as a single-quoted literal, built by
-// `psString`. Two things make that the rule:
-//  - A double-quoted PowerShell string expands `$(...)`, so caller text placed
-//    in one runs as code. Where a message needs caller text, it is assigned to a
-//    variable first and the double-quoted string names the variable — a
-//    variable's value is never evaluated again.
-//  - PowerShell accepts the typographic quotes ‘ ’ ‚ ‛ as single quotes too, so
-//    doubling only the ASCII one leaves a way out of the literal. Every quote
-//    character is doubled, which PowerShell reads back as that same character.
+// Caller text goes into a script ONLY as a single-quoted literal, built by `psString`:
+// - A double-quoted string runs any `$(...)` in it. A message that needs caller text
+//   names a variable holding it, as a variable's value is never evaluated again.
+// - PowerShell takes the typographic quotes ‘ ’ ‚ ‛ for single quotes too, so all of them
+//   are doubled, not only the ASCII one.
 
-/** Escape text for the inside of a PowerShell single-quoted literal. */
 export function psEscape(text: string): string {
     return text.replace(/['\u2018\u2019\u201A\u201B]/g, quote => quote + quote);
 }
 
-/** Caller text as a PowerShell single-quoted literal. */
 export function psString(text: string): string {
     return `'${psEscape(text)}'`;
 }
 
-/** Strings as a PowerShell array expression: `@('a', 'b')`. */
 export function psArray(values: readonly string[]): string {
     return `@(${values.map(psString).join(', ')})`;
 }
 
-/** `$true` / `$false` — PowerShell has no bare boolean literal. */
 export function psBool(value: boolean): string {
     return value ? '$true' : '$false';
 }
 
-/**
- * A whole number for a script. The operations layer has already validated every
- * count, so this refusing anything else is the second line of defence: a
- * non-number never reaches a script as code.
- */
+/** Counts are checked already; this makes sure nothing else reaches a script as code. */
 export function psInt(value: number): string {
     if (!Number.isSafeInteger(value)) {
         throw new OutlookError('INVALID_REQUEST', `Expected a whole number, got ${String(value)}.`);
@@ -66,15 +48,10 @@ export function psInt(value: number): string {
 // ── Running ──────────────────────────────────────────────────────────────
 
 /**
- * The complete script for a body: UTF-8 output, stop-on-error, and a catch that
- * reports any failure as one JSON line on stderr.
- *
- * UTF-8 output matters because Windows PowerShell 5.1 otherwise writes in the
- * console's legacy code page, whose "best fit" mapping rewrites non-ASCII — a
- * curly quote in a subject becomes a straight one — which corrupts the JSON
- * the scripts print. The catch matters because an uncaught PowerShell error
- * prints a multi-line error record ("At line:12 char:48 …") that would
- * otherwise become the error's message.
+ * The UTF-8 output matters because PowerShell 5.1 otherwise writes in the console's code
+ * page, which turns a curly quote into a straight one and corrupts the JSON. The catch
+ * reports a failure as one line of JSON, in place of PowerShell's multi-line error
+ * record.
  */
 export function buildScript(body: string): string {
     return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -108,18 +85,15 @@ function parseFailure(stderr: string): { message: string; line?: number } {
             // Fall through to the raw stderr.
         }
     }
-    // A script that fails to PARSE never enters its try block, so PowerShell's
-    // own report is all there is.
+    // A script that fails to PARSE never enters its try block.
     return { message: stderr.trim() };
 }
 
 async function execute(body: string, budget: RunBudget): Promise<{ stdout: string; script: string }> {
     requireWindows();
     const script = buildScript(body);
-    // Always from a file, never `-Command`: a file has no command-line length
-    // limit and no second layer of quoting. The byte-order mark is what makes
-    // PowerShell 5.1 read it as UTF-8 rather than the ANSI code page, which
-    // would mangle every non-ASCII character in a subject, name or path.
+    // From a file, as `-Command` has a length limit and a second layer of quoting. The
+    // byte-order mark is what makes PowerShell 5.1 read it as UTF-8.
     const file = tempFile('script', 'ps1');
     fs.writeFileSync(file, '\uFEFF' + script, 'utf8');
     try {
@@ -137,16 +111,11 @@ async function execute(body: string, budget: RunBudget): Promise<{ stdout: strin
     }
 }
 
-/** Run a script body and return what it printed, trimmed. */
 export async function runPowerShell(body: string, budget: RunBudget): Promise<string> {
     return (await execute(body, budget)).stdout.trim();
 }
 
-/**
- * Run a script body that prints JSON, and return it parsed — null when the
- * script printed nothing. Output that isn't JSON is a SCRIPT_FAILED carrying
- * the script, never a bare SyntaxError.
- */
+/** Run a script that prints JSON; null when it printed nothing. */
 export async function runPowerShellJson(body: string, budget: RunBudget): Promise<unknown> {
     const { stdout, script } = await execute(body, budget);
     const output = stdout.trim();
@@ -163,11 +132,8 @@ export async function runPowerShellJson(body: string, budget: RunBudget): Promis
 }
 
 /**
- * Write text a script will read back, and hand back its cleanup.
- *
- * Large HTML — an email body, a Word-sized template — goes through a file rather
- * than the script itself, where it would have to be escaped and would bloat
- * every error that carries the script.
+ * Write text for a script to read. Large HTML goes this way, as inline it would bloat the
+ * script, and every error that carries the script.
  */
 export function scriptInput(kind: string, contents: string): { path: string; cleanup(): void } {
     const file = tempFile(kind, 'html');

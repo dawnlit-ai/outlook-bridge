@@ -1,11 +1,7 @@
-// Reading mail on macOS: one folder, one item, a whole Inbox tree, or whatever
-// is selected in the running Outlook.
-//
-// Every reader is two passes. Pass 1 indexes a folder with bulk property reads
-// (one Apple event each); pass 2 fetches the expensive fields — body,
-// attachments, sender — only for the messages that survived. Reading
-// per-message in a loop costs an event per property and is unusably slow on a
-// real mailbox, which is the whole reason for the shape.
+// Every reader is two passes. The first indexes a folder with bulk property reads, one
+// Apple event each; the second fetches the expensive fields (body, attachments, sender)
+// for the messages kept. An event per property of every message is unusably slow on a
+// real mailbox.
 import {
     AS_LIST_SEP,
     asIdList,
@@ -45,16 +41,12 @@ import { folderLeafName, isOutgoingRoot, NON_INCOMING_ROOTS, subjectGlobSource }
 import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
 import type { EmailRef } from '../types';
 
-/**
- * Recent mail from the Inbox root or one folder, newest first. Entry ids here
- * are Outlook for Mac's integer message ids, not Windows EntryIDs.
- */
 export async function listEmails(request: ListEmailsRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
     const folderPath = macRefPath(request.account, request.folder);
     const outgoing = isOutgoingRoot(request.folder.rootId);
 
-    // Pass 1 — index the folder. Its order isn't documented, so it is sorted here.
+    // Pass 1. The folder's order isn't documented, so it is sorted here.
     const index = (await runOsaScript(`tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
 ${mailScopeSnippet(acct, request.folder, request.folderLabel)}
@@ -70,8 +62,7 @@ ${mailScopeSnippet(acct, request.folder, request.folderLabel)}
     repeat with i from 1 to (count of idList)
         set d to missing value
         if hasTimes then set d to item i of timeList
-        -- An item with no timestamp of its own (an unsent draft filed into a
-        -- mail folder) is skipped, as the Windows date filter skips it.
+        -- One with no timestamp (an unsent draft) is skipped, as on Windows.
         if d is not missing value and d is greater than or equal to cutoff then
             set out to out & (item i of idList as string) & tab & my isoDate(d) & linefeed
         end if
@@ -85,12 +76,11 @@ end tell`, 'standard'))
             const [id, receivedTime] = line.split('\t');
             return { id, receivedTime: receivedTime || '' };
         });
-    // 'yyyy-MM-dd HH:mm' sorts correctly as a string.
     index.sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
     const chosen = index.slice(0, request.limit);
     if (chosen.length === 0) return [];
 
-    // Pass 2 — the expensive reads, only for the messages kept.
+    // Pass 2, for the messages kept.
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
     set out to ""
     repeat with theId in ${asIdList(chosen.map(c => c.id))}
@@ -131,11 +121,9 @@ end tell`, 'standard');
 }
 
 /**
- * One email read whole, once `bindMessage` has bound it to `theMsg`.
- *
- * Where it sits comes back as a second record, so the detail row keeps its body
- * last. A mailbox with no account object answers `account of` with missing
- * value; its root folder's id is then looked up in the profile database.
+ * The email that `bindMessage` binds to `theMsg`, read whole. Where it sits comes as a
+ * second record, which keeps the body last in the first. A mailbox with no account object
+ * is looked up in the profile, by its root folder's id.
  */
 async function readMessage(bindMessage: string): Promise<RawEmail> {
     const [detail, whereabouts = ''] = splitRecords(await runOsaScript(`tell application "Microsoft Outlook"
@@ -171,25 +159,18 @@ end tell`, 'quick'));
     };
 }
 
-/** The address of the account whose root folder has this id, per the profile database; '' if none. */
 async function accountByRootFolder(rootId: string): Promise<string> {
     if (!/^\d+$/.test(rootId)) return '';
     const id = Number(rootId);
     return (await readProfileAccounts()).find(a => a.folderIds['root folder'] === id)?.emailAccount ?? '';
 }
 
-/**
- * One email read whole, by id. `storeId` has no macOS meaning: `message id N`
- * resolves against the application, wherever the message sits.
- */
+/** `storeId` means nothing here: `message id N` resolves wherever the message sits. */
 export async function readEmail(email: EmailRef): Promise<RawEmail> {
     return readMessage(messageLookupSnippet(macMessageId(email.entryId)));
 }
 
-/**
- * The email currently selected — or open — in Outlook, read whole. `current
- * messages` covers both cases the Windows reader handles separately.
- */
+/** `current messages` covers an open email as well as a selected one. */
 export async function readSelectedEmail(): Promise<RawEmail> {
     return readMessage(`    set sel to {}
     try
@@ -200,21 +181,15 @@ export async function readSelectedEmail(): Promise<RawEmail> {
 }
 
 /**
- * Walk every folder under the Inbox for the mail matching the request.
- *
- * The filtering happens here rather than in Outlook: there is no AppleScript
- * counterpart to COM's server-side `Items.Restrict`, so each folder is indexed in
- * bulk reads and the subject and date tests run on the index. The results match
- * Windows; the cost doesn't, and a wide window over a big tree is heavier here.
+ * AppleScript has nothing like `Items.Restrict`, so the tests run here, on each folder's
+ * index. The results match Windows; a wide window over a big tree is slower.
  */
 export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
     // AppleScript reaches a child folder by name, so a path entry narrows to its leaf.
     const onlyNames = `{${request.includeFolders.map(folderLeafName).filter(Boolean).map(asString).join(', ')}}`;
-    // Sent, Drafts, Deleted and Junk hang UNDER the Inbox on an IMAP profile, so
-    // their ids are collected first and the walk never descends into them — by
-    // the profile's own id where it records one, through the account otherwise.
-    // The roots are the ones Windows cuts, from the one list both read.
+    // An IMAP profile nests Sent, Drafts, Deleted and Junk UNDER the Inbox. The walk
+    // skips them, by the profile's id where there is one, else through the account.
     const skipIds = NON_INCOMING_ROOTS
         .map(rootId => MAC_ROOT_TERMS[rootId])
         .map(term => {
@@ -227,14 +202,13 @@ export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
         })
         .join('\n');
 
-    // Pass 1 — index every folder under the Inbox: path, id, subject, received.
+    // Pass 1: path, id, subject and time, for every folder under the Inbox.
     const indexed = splitRecords(await runOsaScript(`on scanFolder(theFolder, prefix, cutoff, skipIds, onlyNames, inScope)
     set out to ""
     set idList to {}
     set subjList to {}
     set timeList to {}
-    -- A folder the walk only passes through is never read: the bulk reads are
-    -- the expensive part.
+    -- A folder the walk only passes through is never read.
     if inScope then
         tell application "Microsoft Outlook"
             set idList to id of every message of theFolder
@@ -253,8 +227,7 @@ export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
     repeat with i from 1 to (count of idList)
         set d to missing value
         if hasTimes then set d to item i of timeList
-        -- An item with no readable receive time is kept whatever the window
-        -- says; dropping it would make a folder of them look empty.
+        -- One with no readable time is kept, or a folder of them would look empty.
         if d is missing value or d is not less than cutoff then
             set out to out & ${asRow(['prefix', '(item i of idList as string)', '(item i of subjList)', 'my isoDate(d)'])}
         end if
@@ -287,8 +260,7 @@ ${rootFolderSnippet(acct, 'inbox', 'rootInbox')}
 ${skipIds}
     set onlyNames to ${onlyNames}
 end tell
--- The root is read on the terms its children are: when no folder is named, or
--- when it is one of those named.
+-- The Inbox itself is read when no folder is named, or when it is.
 set rootScope to (count of onlyNames) is 0
 try
     if onlyNames contains rootName then set rootScope to true
@@ -311,7 +283,7 @@ return my scanFolder(rootInbox, rootName, cutoff, skipIds, onlyNames, rootScope)
         .filter(({ subject }) => !likeRe || (subject !== '' && likeRe.test(subject)));
     if (candidates.length === 0) return [];
 
-    // Pass 2 — senders, attachment names and (when asked) bodies, for the survivors only.
+    // Pass 2, for the matches.
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
     set out to ""
     repeat with theId in ${asIdList(candidates.map(c => c.id))}
@@ -355,7 +327,6 @@ end tell`, 'scan');
     return matches;
 }
 
-/** Open an email in Outlook and bring Outlook forward. */
 export async function openEmail(email: EmailRef): Promise<void> {
     const id = macMessageId(email.entryId);
     await runOsaScript(`

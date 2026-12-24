@@ -1,4 +1,3 @@
-// Drafts: which ones belong to an account, and listing, sending or deleting them.
 import { psArray, psBool, psInt, runPowerShellJson } from './run';
 import { accountScript, BODY_B64_PS, DELIVERY_STORE_PS, stampPs } from './scripts';
 import { base64Text, bool, ITEM_FAILURE_PS, itemFailures, num, record, str, strList, toArray } from './json';
@@ -7,19 +6,12 @@ import type { EntryIdsRequest, ListDraftsRequest, RawDraft } from '../backend';
 import type { DeleteDraftsResult, ItemFailure, SendDraftsResult } from '../types';
 
 /**
- * Resolve the Drafts folders belonging to one account into `$scan`, and define
- * `Test-DraftMatches` over them. Emitted into every drafts script, so listing,
- * sending and deleting can never disagree about which drafts are this account's.
- *
- * Two Drafts folders can hold one account's drafts, so both are scanned:
- *  - the account's OWN store's Drafts, where a draft composed in that mailbox
- *    lands. A draft there with no explicit sending account still belongs to it.
- *  - the DEFAULT store's Drafts, where a program's `Save()` files a draft
- *    whatever account it sends from. Only drafts stamped with this account
- *    match there; an unstamped one belongs to the default account.
- * When the two are the same folder it is scanned once, under the first rule.
- *
- * Non-mail items (meeting requests, reports) never match.
+ * Defines `Test-DraftMatches` and `Resolve-OwnDraft`, for listing, sending and deleting
+ * alike, over `$scan`: the two folders an account's drafts can be in.
+ * - The account's own store's Drafts, where a draft with no sending account is still its
+ *   own.
+ * - The default store's Drafts, where a program's `Save()` files a draft whatever account
+ *   it is from. One with no sending account there is the default account's.
  */
 const DRAFTS_SCAN_PS = `
 $scan = @()
@@ -42,9 +34,7 @@ function Test-DraftMatches($item, [bool]$includeUnstamped) {
     if ($sender -eq $null) { return $includeUnstamped }
     return ([string]$sender.SmtpAddress -ieq $target)
 }
-# An id is acted on only once it is PROVED to be one of this account's drafts:
-# resolved in one of the scanned folders' stores, sitting in that folder, and
-# bound to this account (or unbound, in its own store).
+# An id is acted on only once it is PROVED to be one of this account's drafts.
 $draftFolderRules = @{}
 foreach ($entry in $scan) { $draftFolderRules[[string]$entry.folder.EntryID] = $entry.includeUnstamped }
 function Resolve-OwnDraft([string]$id, [string]$verb) {
@@ -66,7 +56,6 @@ function draftsScript(account: string): string {
     return accountScript(account) + DELIVERY_STORE_PS + DRAFTS_SCAN_PS;
 }
 
-/** The account's drafts, newest first. */
 export async function listDrafts(request: ListDraftsRequest): Promise<RawDraft[]> {
     const output = await runPowerShellJson(`${draftsScript(request.account)}
 $includeBody = ${psBool(request.includeBody)}
@@ -121,7 +110,7 @@ ConvertTo-Json -Depth 4 -InputObject @($rows | Sort-Object -Property lastModifie
     });
 }
 
-/** Run `verb` over the named drafts of the account, each proved to be its own first. */
+/** Run `verb` over the named drafts, each proved to be the account's own first. */
 async function actOnDrafts(
     request: EntryIdsRequest,
     verb: 'send' | 'delete',
@@ -146,18 +135,12 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{ done = $done;
     return { done: num(e.done), failed: itemFailures(e.failed) };
 }
 
-/** Send the named drafts. */
 export async function sendDrafts(request: EntryIdsRequest): Promise<SendDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'send');
     return { sent: done, failed };
 }
 
-/**
- * Delete the named drafts. Outlook's Delete() moves an item to Deleted Items,
- * so a mistake stays recoverable. Without the proof that each is this
- * account's draft, this would be a general "delete any email by id" call,
- * which is not what it is for.
- */
+/** Outlook's Delete() moves a draft to Deleted Items, so a mistake stays recoverable. */
 export async function deleteDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'delete');
     return { deleted: done, failed };

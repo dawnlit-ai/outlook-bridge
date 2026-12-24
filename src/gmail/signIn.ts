@@ -1,19 +1,15 @@
-// Signing in to Google for the mailboxes a Gmail bridge reaches.
-//
-// For a desktop app: the browser shows Google's own page and comes back to this
-// computer. The app brings the Google Cloud client to sign in through, and keeps
-// what a sign-in gives wherever it keeps secrets; this package writes neither down.
+// Signing in to Google as a desktop app does: the browser shows Google's own page and
+// comes back to this computer. The app brings the Google Cloud client and keeps the
+// sign-ins; this package writes neither down.
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { hasCode, OutlookError } from '../errors';
 import { causeOf, type GmailAccess } from './client';
 import { listenForRedirect, type PendingRedirect } from './redirect';
 
-// Reading, writing, sending and filing, and Trash, but not deleting for good, which
-// Google refuses with this.
+// Reading, writing, sending, filing and Trash, but not deleting for good.
 const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const SCOPES = `openid email ${GMAIL_SCOPE}`;
 
-/** How long Google has to give a token. An operation waiting for one can give up sooner. */
 const TOKEN_TIMEOUT_MS = 30_000;
 
 /** A Google Cloud client of type "Desktop app". */
@@ -59,13 +55,12 @@ export interface GmailOptions {
     open(url: string): void | Promise<void>;
 }
 
-/** Signing in to mailboxes, and out of them. The ones signed in to are what `getAccounts` lists. */
+/** The mailboxes signed in to are what `getAccounts` lists. */
 export interface GmailSignIn {
     /**
-     * Sign in to a mailbox in the browser, and answer with its address once that's
-     * kept. A sign-in already waiting is given up. With `email`, signing in to any
-     * other mailbox is refused and nothing is kept: a browser already signed in to
-     * Google is quick to offer the wrong one.
+     * Sign in to a mailbox in the browser, and answer with its address. A sign-in already
+     * waiting is given up. With `email`, any other mailbox is refused and nothing is
+     * kept, as a browser already signed in to Google is quick to offer the wrong one.
      */
     signIn(email?: string): Promise<string>;
 
@@ -118,7 +113,6 @@ export function createGmailSignIn(options: GmailOptions): GmailSignIn & { access
     const { store } = options;
     /** This process's access tokens, by mailbox, and the sign-in each is from. */
     const held = new Map<string, { token: string; expiresAt: number; signInId: string }>();
-    /** The sign-in waiting on the browser, if one is. */
     let pending: PendingRedirect | null = null;
 
     async function requireClient(): Promise<GoogleClient> {

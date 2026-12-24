@@ -1,14 +1,8 @@
-// Platform-neutral mail helpers: folder strings, reply prefixes, and splitting a
-// reply from the thread it quotes. Pure functions, usable without Outlook, and
-// shared by every backend so none can come to read these differently.
+// Folder strings, reply prefixes, and splitting a reply from the thread it quotes, for every backend.
 import { OutlookError } from './errors';
 import type { MailFolderRef } from './backend';
 
-/**
- * Outlook's olDefaultFolders ids for the folders this package addresses by
- * role rather than by name. The ids are Outlook's own, and a folder's NAME is
- * localized, so a role is always resolved through its id.
- */
+/** Outlook's olDefaultFolders ids. Folders go by id because their names are localized. */
 export const FolderId = Object.freeze({
     DeletedItems: 3,
     Outbox: 4,
@@ -19,18 +13,14 @@ export const FolderId = Object.freeze({
 });
 
 /**
- * The top of a mailbox as a folder reference's root: the folder the Inbox, Sent
- * Items and any folder made beside them sit in. Outlook gives the top no
- * olDefaultFolders role, so this is 0, which no role uses, and each platform
- * reaches it its own way: Windows by `GetRootFolder()`, macOS by the account's
- * `root folder`.
+ * The top of a mailbox, where the Inbox sits, as a folder reference's root. Outlook has
+ * no olDefaultFolders id for it, and uses 0 for no other folder.
  */
 export const MAILBOX_ROOT = 0;
 
 /**
- * The folders addressable by name rather than by walking from the Inbox, with
- * their olDefaultFolders id. A well-known name wins over a user folder of the
- * same name; reach the latter by qualifying it (`Inbox\Drafts`).
+ * Folders that go by name alone. One wins over a user folder of the same name, which is
+ * reached by qualifying it (`Inbox\Drafts`).
  */
 export const WELL_KNOWN_FOLDERS: Readonly<Record<string, number>> = Object.freeze({
     'inbox': FolderId.Inbox,
@@ -46,29 +36,20 @@ export const WELL_KNOWN_FOLDERS: Readonly<Record<string, number>> = Object.freez
     'outbox': FolderId.Outbox,
 });
 
-/** The Inbox root, as a folder reference. */
 const INBOX_REF: Readonly<MailFolderRef> = Object.freeze({
     rootId: FolderId.Inbox,
     rootLabel: 'Inbox',
     segments: [],
 });
 
-/**
- * Roots whose items are outgoing mail, which carries a sent time where incoming
- * mail carries a received one — so a date filter has to know which it's on.
- */
+/** Whether a root holds outgoing mail, which has a sent time in place of a received one. */
 export function isOutgoingRoot(rootId: number): boolean {
     return rootId === FolderId.SentMail || rootId === FolderId.Outbox || rootId === FolderId.Drafts;
 }
 
 /**
- * Roots an Inbox walk must never descend into.
- *
- * On an Exchange profile these sit beside the Inbox and a walk from it can't
- * reach them anyway. On an IMAP profile Outlook nests them UNDER the Inbox, so
- * the same walk would hand back mail already sent, drafted or thrown away as if
- * it had just arrived. They are matched by id, never by name: the names are
- * localized.
+ * Roots an Inbox walk must never enter. An IMAP profile nests them UNDER the Inbox, where
+ * sent or deleted mail would pass for newly arrived.
  */
 export const NON_INCOMING_ROOTS: readonly number[] = Object.freeze([
     FolderId.DeletedItems,
@@ -79,13 +60,9 @@ export const NON_INCOMING_ROOTS: readonly number[] = Object.freeze([
 ]);
 
 /**
- * Subject prefixes that mark a reply or a forward.
- *
- * Not only English: mail threaded in Chinese, Japanese or Korean replies under
- * 回复:/返信:/답장: and forwards under 转发:/転送:/전달:, and the European
- * clients use AW:, WG:, SV:, TR:, RV:, ENC: and friends. The colon may be the
- * full-width one a CJK input method types, and Outlook's reply counter (RE[2]:)
- * can sit before it.
+ * Subject prefixes that mark a reply or a forward. The escaped ones are Chinese (回复 回覆 答复
+ * 答覆 转发 轉發), Japanese (返信 転送) and Korean (답장 전달). REPLY_PREFIX also takes Outlook's
+ * counter (`RE[2]:`) and a full-width colon.
  */
 const REPLY_PREFIXES: readonly string[] = [
     're', 'fwd?', 'aw', 'wg', 'sv', 'vs', 'vb', 'tr', 'res', 'rv', 'enc', 'odp',
@@ -97,23 +74,16 @@ const REPLY_PREFIXES: readonly string[] = [
 export const REPLY_PREFIX = new RegExp('^\\s*(?:' + REPLY_PREFIXES.join('|') + ')\\s*(?:\\[\\d+\\])?\\s*[:\\uFF1A]', 'i');
 
 /**
- * The subject every message in a thread shares: every reply and forward prefix
- * stripped, however many clients stacked them (`RE: FW: RE[2]: Rate request`
- * is `Rate request`), and whitespace collapsed. Case is kept, so lower-case
- * both sides to compare two threads.
+ * The subject every message in a thread shares: `RE: FW: RE[2]: Rate request` is
+ * `Rate request`. Case is kept.
  */
 export function threadSubject(subject: string): string {
     let rest = subject;
-    // Each pass removes at least the prefix's colon, so this always ends.
     while (REPLY_PREFIX.test(rest)) rest = rest.replace(REPLY_PREFIX, '');
     return rest.replace(/\s+/g, ' ').trim();
 }
 
-/**
- * A subject glob as an anchored regex source: `*` matches any run, `?` one
- * character, everything else itself. Written with constructs JavaScript and
- * .NET read identically, so both platforms apply exactly the same test.
- */
+/** A subject glob as an anchored regex source, which JavaScript and .NET read identically. */
 export function subjectGlobSource(glob: string): string {
     let source = '';
     for (const ch of glob) {
@@ -124,7 +94,6 @@ export function subjectGlobSource(glob: string): string {
     return `^${source}$`;
 }
 
-/** The leaf name of a folder path or bare name. */
 export function folderLeafName(entry: string): string {
     return entry.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
@@ -137,20 +106,13 @@ function folderSegments(folder: string): string[] {
 }
 
 /**
- * Resolve a folder string to a root plus the segments below it.
+ * A folder string as a root plus the segments below it. Takes a name or path under the
+ * Inbox (`Invoices\Paid`), a well-known folder or a path under one
+ * (`Deleted Items\2026`), or a full path, read from the top of the mailbox
+ * (`\\team@example.com\Processed`).
  *
- * Accepts every shape a person has to hand: a bare name ('Invoices'), a
- * relative path ('Invoices\Paid'), a well-known folder ('Sent Items'), a path
- * under one ('Deleted Items\2026'), and a full path as Outlook writes it:
- * '\\team@example.com\Inbox\Invoices', which listFolders prints, or
- * '\\team@example.com\Processed' for a folder beside the Inbox.
- *
- * A full path is read as Outlook reads it, from the top of the mailbox: the
- * folder named after the mailbox sits there, unless it is a well-known one.
- * Anything else not starting at a well-known folder is taken as relative to the
- * Inbox. The mailbox a full path names does not pick the mailbox: the call's
- * account does, as it always has, since a Windows store's name need not be its
- * address.
+ * The mailbox a full path names is not looked at: the call's account decides, since a
+ * Windows store's name need not be its address.
  */
 export function mailFolderRef(folder: string): MailFolderRef {
     const segments = folderSegments(folder);
@@ -163,11 +125,7 @@ export function mailFolderRef(folder: string): MailFolderRef {
     return { rootId: FolderId.Inbox, rootLabel: 'Inbox', segments };
 }
 
-/**
- * A caller's folder option as a reference: none given means the Inbox root,
- * and a string that names no folder at all (only separators) is refused rather
- * than silently read as the Inbox root.
- */
+/** None given is the Inbox. A string of separators alone is refused, rather than read as the Inbox. */
 export function folderOption(folder: string | undefined): { ref: MailFolderRef; label: string } {
     if (folder === undefined || folder.trim() === '') return { ref: INBOX_REF, label: 'Inbox' };
     if (folderSegments(folder).length === 0) {
@@ -177,17 +135,9 @@ export function folderOption(folder: string | undefined): { ref: MailFolderRef; 
 }
 
 /**
- * Split a plain-text reply into the sender's own text and the quoted thread
- * below it.
- *
- * This matters more than it looks: the quoted original carries the text of the
- * message being answered, and handing a reader one blob invites a figure from
- * that message to be read back as the sender's own.
- *
- * Splits at the earliest separator Outlook or the common webmail clients emit.
- * If that would leave no new text at all — a bottom-posted reply, or a body
- * that opens on a quote — the split is abandoned and everything is `body`,
- * since losing the sender's actual words is the one outcome worth avoiding.
+ * Split a plain-text reply at the first sign of a quoted thread, so that a figure in the
+ * message being answered isn't read back as the sender's own. Nothing is split when that
+ * would leave no text, as in a bottom-posted reply.
  */
 export function splitQuotedOriginal(text: string): { body: string; quoted: string } {
     const lines = text.split(/\r?\n/);
@@ -197,7 +147,6 @@ export function splitQuotedOriginal(text: string): { body: string; quoted: strin
     return { body, quoted: lines.slice(at).join('\n').trim() };
 }
 
-/** Whether a line is where the quoted thread starts, going by the one after it too. */
 function opensQuote(line: string, next: string): boolean {
     const text = line.trim();
     return /^-{2,}\s*original message\s*-{2,}$/i.test(text)

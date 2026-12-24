@@ -1,5 +1,3 @@
-// Reading mail: one folder, one item, a whole Inbox tree, or whatever is
-// selected in the running Outlook.
 import { psArray, psBool, psInt, psString, runPowerShell, runPowerShellJson } from './run';
 import {
     accountScript,
@@ -20,23 +18,18 @@ import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
 import type { EmailRef } from '../types';
 
 /**
- * The COM property carrying each kind of folder's timestamp. Sent Items and
- * Drafts have no ReceivedTime, and filtering them on it returns an empty set
- * that looks exactly like an empty folder.
+ * Sent Items and Drafts have no ReceivedTime: filtering them on it returns nothing, as if
+ * the folder were empty.
  */
 function dateProperty(rootId: number): string {
     if (rootId === FolderId.Drafts) return 'LastModificationTime';
     return isOutgoingRoot(rootId) ? 'SentOn' : 'ReceivedTime';
 }
 
-/**
- * The item's attachment file names as `$attachmentNames`, unnamed ones
- * included: a name's position is its attachment's. Requires `$item`.
- */
+/** `$item`'s attachment names, unnamed ones included: a name's position is its attachment's. */
 const ATTACHMENT_NAMES_PS = `$attachmentNames = @()
 try { foreach ($att in $item.Attachments) { $attachmentNames += [string]$att.FileName } } catch {}`;
 
-/** One email as every reader here prints it, with `BODY_B64_PS` and `ATTACHMENT_NAMES_PS`, decoded. */
 function emailRow(value: unknown): RawEmail {
     const row = record(value);
     return {
@@ -52,7 +45,6 @@ function emailRow(value: unknown): RawEmail {
     };
 }
 
-/** Recent mail from the Inbox root or one folder, newest first. */
 export async function listEmails(request: ListEmailsRequest): Promise<RawEmail[]> {
     const dateProp = dateProperty(request.folder.rootId);
     const outgoing = isOutgoingRoot(request.folder.rootId);
@@ -106,12 +98,8 @@ ConvertTo-Json -Depth 4 -InputObject @($rows)
 }
 
 /**
- * Everything an email says about itself and where it sits, as one JSON row.
- * Requires `$item`.
- *
- * `Body`, not `HTMLBody`: Outlook's own plain-text rendering is what every other
- * reader here consumes, and markup costs an order of magnitude more for the same
- * sentences. The tradeoff is that an HTML table's rows flatten.
+ * `$item` as one JSON row. `Body`, not `HTMLBody`: markup costs far more for the same
+ * sentences. The price is that an HTML table's rows flatten.
  */
 const WHOLE_EMAIL_PS = `
 ${ATTACHMENT_NAMES_PS}
@@ -137,7 +125,6 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
 })
 `;
 
-/** One email read whole, by id. */
 export async function readEmail(email: EmailRef): Promise<RawEmail> {
     const output = await runPowerShellJson(`${SESSION_PS}
 ${itemLookupScript(email)}
@@ -153,19 +140,12 @@ ${WHOLE_EMAIL_PS}`, 'quick');
 }
 
 /**
- * Walk every folder under the Inbox for the mail matching the request.
- *
- * The window is enforced twice — a date Restrict per folder, then a per-item
- * check — because Restrict is not reliable across stores, and a scan that
- * silently widens on some mailboxes is the failure this guards against.
- * `subjectLike` also drives a server-side prefilter, purely as an optimization:
- * every subject is re-checked, so a store that can't run the query (IMAP stores
- * accept it and match nothing) returns the same set, only slower.
+ * The window is checked again on each item, as Restrict is not reliable across stores. So
+ * is `subjectLike`, whose query in the store is only an optimization: IMAP stores accept
+ * it and match nothing.
  */
 export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
-    // The server-side prefilter speaks DASL, whose `like` wildcards are % and _.
-    // A literal % or _ in the glob is left as a wildcard there: that can only
-    // widen the prefilter, and the exact test below narrows it again.
+    // DASL's `like` wildcards are % and _. A literal one in the glob only widens the prefilter.
     const subjectDasl = request.subjectLike ? request.subjectLike.replace(/\*/g, '%').replace(/\?/g, '_') : '';
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${NAMED_STORE_PS}
@@ -174,9 +154,7 @@ $subjectLike = ${psString(request.subjectLike ? subjectGlobSource(request.subjec
 $subjectDasl = ${psString(subjectDasl)}
 $includeBody = ${psBool(request.includeBody)}
 ${cutoffScript(request.daysBack)}
-# Sent, Drafts, Deleted and Junk are siblings of the Inbox on an Exchange profile
-# and CHILDREN of it on an IMAP one. They are cut by id — their names are
-# localized — before the walk, so each takes its whole subtree with it.
+# An IMAP profile nests Sent, Drafts, Deleted and Junk under the Inbox: the walk skips them.
 $skipIds = @{}
 foreach ($role in @(${NON_INCOMING_ROOTS.map(psInt).join(', ')})) {
     try {
@@ -191,9 +169,7 @@ function Test-FolderNamed([string]$name, [string]$path, $list) {
     }
     return $false
 }
-# Traversal and scanning are separate: naming a folder only marks one the walk
-# reaches anyway, so it still passes through folders nobody named to reach a
-# nested one somebody did.
+# The walk passes through folders nobody named, to reach a nested one somebody did.
 $rootName = ''
 try { $rootName = [string]$inbox.Name } catch {}
 $rootPath = ''
@@ -215,10 +191,8 @@ while ($walked -lt $folders.Count) {
     } catch {}
     $walked++
 }
-# The subject prefilter is DASL rather than Jet: some stores reject Jet's
-# "[Subject] like" outright, while DASL is accepted wherever Restrict is. The
-# two syntaxes can't share one filter, so it is a second Restrict on top of the
-# date one. The pattern is concatenated into the query, never interpolated.
+# DASL, as some stores reject Jet's "[Subject] like". The two can't share one filter,
+# so this is a second Restrict on top of the date one.
 $subjectQuery = '@SQL=' + [char]34 + 'urn:schemas:httpmail:subject' + [char]34 + ' like ' + [char]39 + $subjectDasl.Replace("'", "''") + [char]39
 # A list, not an array: += copies the whole array per row, and a wide scan returns thousands.
 $rows = New-Object System.Collections.ArrayList
@@ -239,8 +213,7 @@ for ($fx = 0; $fx -lt $folders.Count; $fx++) {
     for ($i = 1; $i -le $count; $i++) {
         $item = $null
         try { $item = $filtered.Item($i) } catch {}
-        # A restricted collection can hand back nothing for an index, and an item
-        # with no id can't be acted on by anything this package does.
+        # A restricted collection can hand back nothing for an index.
         if ($item -eq $null) { continue }
         $entryId = [string]$item.EntryID
         if (-not $entryId -or $seen.ContainsKey($entryId)) { continue }
@@ -273,7 +246,6 @@ ConvertTo-Json -Depth 4 -InputObject @($rows)
     return toArray(output).map(emailRow);
 }
 
-/** The email currently selected — or open — in Outlook, read whole. */
 export async function readSelectedEmail(): Promise<RawEmail> {
     const output = await runPowerShellJson(`
 $outlook = New-Object -ComObject Outlook.Application
@@ -298,13 +270,6 @@ ${WHOLE_EMAIL_PS}`, 'quick');
     return emailRow(output);
 }
 
-/**
- * Open an email in Outlook.
- *
- * Entry ids are rewritten when an item MOVES between folders, so an id recorded
- * before its mail was filed can stop resolving. That fails as NOT_FOUND rather
- * than guessing — the caller is the one who knows what the email was.
- */
 export async function openEmail(email: EmailRef): Promise<void> {
     await runPowerShell(`${SESSION_PS}
 ${itemLookupScript(email)}

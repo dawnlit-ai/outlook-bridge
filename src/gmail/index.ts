@@ -1,9 +1,6 @@
-// The Gmail backend: mailboxes reached through Google's API, with labels presented
-// as Outlook's folders.
-//
-// An email's `entryId` is Gmail's message id, which stays the same when the email
-// is filed elsewhere, and its `storeId` is the address of the mailbox it is in. A
-// draft's is Gmail's draft id. What Outlook shows in a window opens in the browser.
+// The Gmail backend: mailboxes reached through Google's API, with labels as Outlook's
+// folders. An email's `entryId` is Gmail's message id, which stays the same when it is
+// filed elsewhere, and its `storeId` is its mailbox's address.
 import type { Backend } from '../backend';
 import { OutlookError } from '../errors';
 import { saveEmailAttachments } from './attachments';

@@ -1,24 +1,17 @@
-// The package's one error.
-//
-// Every failure the package raises on purpose is an `OutlookError` carrying a
-// stable `code`. The codes are the API; the messages beside them are not — a
-// caller branches on `error.code`, never on message text, so a message can be
-// reworded without breaking anyone. `err instanceof OutlookError` alone
-// separates an expected failure from a bug.
+// The package's one error. Its `code` is the API and its message isn't, so callers branch
+// on the code and a message can be reworded.
 
 /**
- * Stable discriminants.
- *
- * - `UNSUPPORTED_PLATFORM` — no Outlook automation exists on this OS.
- * - `NOT_IMPLEMENTED` — this kind of mailbox has no counterpart for the operation.
- * - `ACCOUNT_NOT_FOUND` — no mailbox in the Outlook profile matches the address.
- * - `NOT_FOUND` — a folder, email, attachment, template, signature or file didn't resolve.
- * - `INVALID_REQUEST` — the arguments can't produce a call.
- * - `PERMISSION_DENIED` — macOS privacy control, or Google, kept the package from what it needed.
- * - `SCRIPT_FAILED` — the automation script ran and failed.
- * - `API_FAILED` — the Gmail API, or Google's sign-in, refused a request or couldn't be reached.
- * - `TIMEOUT` — the run exceeded its time budget and was killed.
- * - `ABORTED` — the caller's AbortSignal fired.
+ * - `UNSUPPORTED_PLATFORM`: there is no Outlook automation on this OS.
+ * - `NOT_IMPLEMENTED`: this kind of mailbox has nothing like it.
+ * - `ACCOUNT_NOT_FOUND`: no mailbox has that address.
+ * - `NOT_FOUND`: a folder, email, attachment, template, signature or file didn't resolve.
+ * - `INVALID_REQUEST`: the call can't be made as asked.
+ * - `PERMISSION_DENIED`: macOS or Google refused access.
+ * - `SCRIPT_FAILED`: the automation script ran and failed.
+ * - `API_FAILED`: Google refused a request or couldn't be reached.
+ * - `TIMEOUT`: it ran out of time.
+ * - `ABORTED`: the caller's AbortSignal fired.
  */
 export type OutlookErrorCode =
     | 'UNSUPPORTED_PLATFORM'
@@ -40,21 +33,20 @@ export type NotFoundKind = 'folder' | 'email' | 'attachment' | 'template' | 'sig
 
 const NOT_FOUND_KINDS: readonly NotFoundKind[] = ['folder', 'email', 'attachment', 'template', 'signature', 'file'];
 
-/** Every failure this package raises deliberately. What it carries besides its message depends on its `code`. */
+/** Every failure this package raises on purpose. What else it carries depends on its `code`. */
 export class OutlookError extends Error {
     readonly code: OutlookErrorCode;
 
-    // Declared rather than defined: a class field would give every error each of
-    // these as undefined, and an error should have only the ones it can fill in.
+    // `declare`, so that an error has only the fields it can fill in, not the rest as undefined.
 
     /** `NOT_FOUND`: what didn't resolve. */
     declare readonly kind?: NotFoundKind;
     /**
-     * `SCRIPT_FAILED`, `API_FAILED`, `TIMEOUT`: the script exactly as it ran. For
-     * Gmail, the request, which never holds the access token.
+     * `SCRIPT_FAILED`, `API_FAILED`, `TIMEOUT`: the script as it ran, or the Gmail
+     * request, without its token.
      */
     declare readonly script?: string;
-    /** `SCRIPT_FAILED`: the line of `script` it failed on, when the runner reports one. */
+    /** `SCRIPT_FAILED`: the line of `script` it failed on, when known. */
     declare readonly line?: number;
     /** `SCRIPT_FAILED`: everything the run wrote to stderr. */
     declare readonly stderr?: string;
@@ -69,22 +61,17 @@ export class OutlookError extends Error {
         super(message);
         this.name = 'OutlookError';
         this.code = code;
-        // Own enumerable fields, `cause` too rather than through `super`: that is
-        // what puts them in a JSON dump of the error, which is where someone
-        // logging a failure looks for them.
+        // Assigned, `cause` too, to be enumerable: that puts them in a JSON dump of the error.
         Object.assign(this, Object.fromEntries(Object.entries(details).filter(([, value]) => value !== undefined)));
     }
 }
 
-/** What an error carries besides its code and message. */
 export type OutlookErrorDetails = Partial<Omit<OutlookError, 'code' | 'name' | 'message' | 'stack'>>;
 
-/** Whether something caught is this package's own error with this code. */
 export function hasCode(error: unknown, code: OutlookErrorCode): error is OutlookError {
     return error instanceof OutlookError && error.code === code;
 }
 
-/** This OS has no Outlook automation. */
 export function unsupportedPlatform(): OutlookError {
     return new OutlookError(
         'UNSUPPORTED_PLATFORM',
@@ -94,20 +81,12 @@ export function unsupportedPlatform(): OutlookError {
 
 // ── Typed failures from inside a script ─────────────────────────────────
 //
-// A generated script can only fail by printing a message, so a script that
-// knows WHY it failed — the folder isn't there, the id resolves to nothing —
-// says so by starting the message with a tag: `[outlook-bridge:NOT_FOUND:folder]`.
-// The runner turns a tagged message into an error with that code and strips the
-// tag, so a caller can branch on NOT_FOUND without reading the sentence.
+// A script can only fail by printing a message. One that knows why opens it with a tag,
+// `[outlook-bridge:NOT_FOUND:folder]`, which the runner strips and turns into that code.
 
-/** The codes a script may raise by tagging its failure message. */
 type ScriptFailureCode = 'ACCOUNT_NOT_FOUND' | 'NOT_FOUND' | 'INVALID_REQUEST' | 'PERMISSION_DENIED';
 
-/**
- * The tag that opens a typed script failure, ready to be followed by the
- * human-readable message. Plain ASCII with no quote or `$`, so it can sit
- * inside a PowerShell or AppleScript string literal unescaped.
- */
+/** Has no quote or `$`, so it can sit in a PowerShell or AppleScript literal unescaped. */
 export function failureTag(code: 'ACCOUNT_NOT_FOUND' | 'INVALID_REQUEST' | 'PERMISSION_DENIED'): string;
 export function failureTag(code: 'NOT_FOUND', kind: NotFoundKind): string;
 export function failureTag(code: ScriptFailureCode, kind?: NotFoundKind): string {
@@ -116,7 +95,7 @@ export function failureTag(code: ScriptFailureCode, kind?: NotFoundKind): string
 
 const FAILURE_TAG = /\[outlook-bridge:(ACCOUNT_NOT_FOUND|NOT_FOUND|INVALID_REQUEST|PERMISSION_DENIED)(?::([a-z]+))?\]\s*/;
 
-/** The error a tagged script message stands for, or null when the message carries no tag. */
+/** The error a tagged message stands for; null when it has no tag. */
 export function errorFromTaggedMessage(message: string): OutlookError | null {
     const match = FAILURE_TAG.exec(message);
     if (!match) return null;
@@ -126,24 +105,18 @@ export function errorFromTaggedMessage(message: string): OutlookError | null {
 }
 
 /**
- * Turn a failed run into the most specific error that can be proven.
- *
- * Order matters. An abort and a timeout both kill the child, so the signal's
- * own state is checked before the kill. Only then is the script's message worth
- * reading — a process killed mid-write may have printed a partial, misleading one.
+ * The most specific error a failed run proves. An abort and a timeout are looked for
+ * first: they kill the script, which may have printed a partial, misleading message.
  */
 export function classifyRunFailure(init: {
     runner: ScriptRunner;
     script: string;
-    /** Everything the run wrote to stderr. */
     stderr: string;
     /** The script's own failure message, when the runner could isolate one. */
     message?: string;
-    /** The script line the failure was raised on, when known. */
     line?: number;
     /** The error `execFile` handed back. */
     nodeError?: (Error & { killed?: boolean; code?: string | number | null }) | null;
-    /** The time budget in force, for the TIMEOUT message. */
     timeoutMs?: number;
     signal?: AbortSignal;
 }): OutlookError {

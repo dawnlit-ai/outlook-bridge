@@ -1,4 +1,3 @@
-// Saving attachments off a Gmail message.
 import fs from 'fs';
 import {
     attachmentNotFoundMessage,
@@ -14,8 +13,7 @@ import { attachmentParts, header, senderOf, stamp } from './message';
 import { fetchEmail } from './read';
 
 /**
- * Save the named attachments of one email, in the order named. Every name is
- * matched, and every file fetched, before anything is written, so a failure
+ * Every name is matched, and every file fetched, before anything is written, so a failure
  * never leaves half the files behind.
  */
 export async function saveEmailAttachments(access: GmailAccess, request: SaveAttachmentsRequest): Promise<SavedAttachment[]> {

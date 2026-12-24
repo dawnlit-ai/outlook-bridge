@@ -1,27 +1,15 @@
-// Matching an attachment by name, the error when nothing matches, and the
-// file name it is saved under.
-//
-// The error is the useful half. Resolving an email by id can return a
-// DIFFERENT message when the id is stale or wrong — common exactly when many
-// replies share one subject — so a bare "not found" points at the wrong
-// problem. Naming the email that actually resolved, and the attachments it does
-// carry, is what makes the mistake visible.
+// Matching an attachment by name, and the file name it is saved under.
 import path from 'path';
 
 /**
- * Collapse whitespace runs (non-breaking spaces included) and trim, so a
- * trivially reformatted file name still resolves. Both platforms' regex engines
- * count U+00A0 as whitespace.
+ * So that a trivially reformatted name still matches. `\s` takes in non-breaking spaces,
+ * in .NET too.
  */
 function normalizeAttachmentName(name: string): string {
     return name.replace(/\s+/g, ' ').trim();
 }
 
-/**
- * Index of the attachment matching `wanted`, or -1: exact first, then
- * whitespace-normalized and case-insensitive — in that order, so two names that
- * differ only in case still resolve the one asked for.
- */
+/** Index of the attachment matching `wanted`, or -1: exactly, else ignoring case and spacing. */
 export function findAttachmentIndex(names: readonly string[], wanted: string): number {
     const exact = names.indexOf(wanted);
     if (exact !== -1) return exact;
@@ -30,9 +18,9 @@ export function findAttachmentIndex(names: readonly string[], wanted: string): n
 }
 
 /**
- * The "attachment not found" message, worded once for both platforms. Fields
- * arrive as strings so the Windows script can build the same sentence from
- * PowerShell variables where macOS passes the values it read.
+ * Names the email that resolved, and what it does carry: a stale id can lead to a
+ * different email, and a bare "not found" would point at the wrong problem. Fields are
+ * strings, so that the Windows script can pass PowerShell variables.
  */
 export function attachmentNotFoundMessage(init: {
     fileName: string;
@@ -54,15 +42,11 @@ export const UNSAFE_FILE_NAME_CHARS = '[<>:"/\\\\|?*\\x00-\\x1F]';
 /** Names Windows reserves for devices, with or without an extension. */
 export const RESERVED_FILE_NAME = '^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?$';
 
-/** How long a saved name's stem may run before it is cut. */
 export const MAX_FILE_STEM = 150;
 
 /**
- * A sender-chosen attachment name made safe to write: no path separators or
- * characters a file system rejects, no trailing dots or spaces, no reserved
- * device name, and a stem short enough to stay clear of path-length limits. A
- * name like `..\..\x.exe` therefore lands inside the destination as
- * `.._.._x.exe`, never outside it.
+ * A sender's file name made safe to write: `..\..\x.exe` lands inside the destination as
+ * `.._.._x.exe`.
  */
 export function safeFileName(name: string): string {
     let safe = name.replace(new RegExp(UNSAFE_FILE_NAME_CHARS, 'g'), '_').replace(/[. ]+$/, '');
@@ -73,10 +57,7 @@ export function safeFileName(name: string): string {
     return safe || 'attachment';
 }
 
-/**
- * A path in `dir` for `name` that `exists` reports free: the name itself, else
- * `name (1).ext`, `name (2).ext`, … Existing files are never overwritten.
- */
+/** The first free path in `dir`: `name.ext`, `name (1).ext`, … Nothing is overwritten. */
 export function uniqueSavePath(dir: string, name: string, exists: (file: string) => boolean): string {
     const ext = path.extname(name);
     const stem = name.slice(0, name.length - ext.length);

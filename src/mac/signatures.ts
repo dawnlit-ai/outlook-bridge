@@ -1,8 +1,5 @@
-// Outlook for Mac serves signatures through AppleScript, images included
-// (inline data or remote references), where Windows keeps them as files.
 import { asString, runOsaScript } from './run';
 
-/** The signature names, sorted. */
 export async function listSignatures(): Promise<string[]> {
     const raw = await runOsaScript(`
 set sigNames to {}
@@ -18,7 +15,6 @@ return sigNames as string`, 'quick');
     return raw.split('\n').map(s => s.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
-/** A signature's HTML; '' when there is no signature by that name. */
 export async function readSignatureHtml(name: string): Promise<string> {
     return runOsaScript(`
 tell application "Microsoft Outlook"

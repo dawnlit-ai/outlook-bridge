@@ -1,6 +1,4 @@
-// The template toolkit is pure string work, so it is testable without Outlook —
-// and it is the part most likely to break silently, since a regression shows up
-// as a recipient getting an email with "[[ACCEPT]]" in it.
+// A regression here shows up as a recipient getting an email with "[[ACCEPT]]" in it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

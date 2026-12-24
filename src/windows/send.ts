@@ -1,4 +1,3 @@
-// Composing outgoing mail: a new email, and a reply to an existing one.
 import { psString, runPowerShellJson, scriptInput } from './run';
 import { accountScript, itemLookupScript, SENDER_SMTP_PS } from './scripts';
 import { WORD_SECTION_ANCHOR } from '../shared/replyBody';
@@ -8,17 +7,11 @@ import type { ReplyRequest, SendRequest } from '../backend';
 import type { ComposeAs, ReplyEmailResult, SendEmailResult } from '../types';
 
 /**
- * Set the sending account through IDispatch reflection.
+ * Set through reflection, as plain assignment (`$mail.SendUsingAccount = $account`)
+ * silently does nothing in PowerShell, and the mail goes out from the default account.
  *
- * Plain assignment (`$mail.SendUsingAccount = $account`) is a silent no-op under
- * PowerShell's COM binding — the mail then goes out from whichever account
- * Outlook considers default, which is exactly what this package must never do.
- *
- * Refuses a mailbox that resolved to a store with no Account: SendUsingAccount
- * takes an Account, and sending with none falls through to the default account.
- * The usual cause is a stale session — Outlook builds its Accounts list at
- * startup, so a mailbox added since has its store mounted and readable but no
- * Account until Outlook restarts — and the message says so.
+ * With no Account it would too, so that is refused: a mailbox added since Outlook started
+ * has none until Outlook restarts.
  */
 function sendUsingAccount(variable: string): string {
     return `if ($account -eq $null) {
@@ -27,10 +20,7 @@ function sendUsingAccount(variable: string): string {
 [void]$${variable}.GetType().InvokeMember('SendUsingAccount', [Reflection.BindingFlags]::SetProperty, $null, $${variable}, @($account))`;
 }
 
-/**
- * What to do with a composed item. `Display()` only shows a compose window and
- * never files the item, so a windowless draft has to `Save()` into Drafts.
- */
+/** `Display()` never files the item, so a draft with no window has to be `Save()`d. */
 function dispose(variable: string, as: ComposeAs): string {
     switch (as) {
         case 'send':
@@ -48,14 +38,10 @@ function recipientLine(entries: readonly string[]): string {
 }
 
 /**
- * Send, show or file a new email. Only a filed draft reports an id: a sent
- * item has left for the Outbox, and a shown one is saved nowhere yet. The
- * id is read after `Save()`, which is what assigns it — the EntryID the
- * draft then keeps, and the one listDrafts reports.
+ * Only a filed draft reports an id, which `Save()` assigns: a sent item has left for the
+ * Outbox, and a shown one is saved nowhere yet.
  */
 export async function sendEmail(request: SendRequest): Promise<SendEmailResult> {
-    // The body goes through a file: inline, a large email bloats the script and
-    // every error that carries it.
     const body = scriptInput('email-body', request.htmlBody);
     const attach = request.attachments
         .map(file => `[void]$mail.Attachments.Add(${psString(file)})`)
@@ -80,11 +66,6 @@ ConvertTo-Json -Compress @{ draftEntryId = ${draftEntryId} }
     }
 }
 
-/**
- * Reply to an email, with the composed HTML above the quoted original. A reply
- * filed as a draft reports its EntryID, read after `Save()` assigns it, as a
- * new email's does.
- */
 export async function replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
     const insert = scriptInput('reply-insert', request.html);
     const draftEntryId = request.as === 'draft' ? '[string]$reply.EntryID' : "''";
@@ -95,8 +76,7 @@ $reply = $item.${request.replyAll ? 'ReplyAll' : 'Reply'}()
 ${sendUsingAccount('reply')}
 $insertHtml = [IO.File]::ReadAllText(${psString(insert.path)}, [Text.Encoding]::UTF8)
 $anchor = ${psString(WORD_SECTION_ANCHOR)}
-# Read once: every HTMLBody read marshals the whole generated reply across COM,
-# and a reply on a long thread runs to hundreds of KB.
+# Read once: each read marshals the whole reply across COM, which can be hundreds of KB.
 $html = [string]$reply.HTMLBody
 $at = $html.IndexOf($anchor)
 if ($at -ge 0) { $at += $anchor.Length } else {

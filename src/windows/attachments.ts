@@ -1,4 +1,3 @@
-// Saving attachments off an email.
 import { psArray, psInt, psString, runPowerShellJson } from './run';
 import { itemLookupScript, SENDER_SMTP_PS, SESSION_PS, stampPs } from './scripts';
 import { record, str, toArray } from './json';
@@ -12,11 +11,7 @@ import { failureTag } from '../errors';
 import type { SaveAttachmentsRequest } from '../backend';
 import type { SavedAttachment } from '../types';
 
-/**
- * The file-name rules from shared/attachmentMatch.ts, as PowerShell: the same
- * sanitizing `safeFileName` does, and the same never-overwrite numbering as
- * `uniqueSavePath`.
- */
+/** `safeFileName` and `uniqueSavePath` from shared/attachmentMatch.ts, as PowerShell. */
 const SAVE_PATH_PS = `
 $unsafeChars = ${psString(UNSAFE_FILE_NAME_CHARS)}
 $reservedName = ${psString(RESERVED_FILE_NAME)}
@@ -43,16 +38,7 @@ function Get-UniqueSavePath([string]$dir, [string]$name) {
 }
 `;
 
-/**
- * Save the named attachments of one email, in the order named.
- *
- * Every name is matched before anything is written — exact first, then ignoring
- * case and whitespace runs — so a batch with one bad name fails without having
- * saved half its files. A name that matches nothing fails as NOT_FOUND naming
- * the email that actually resolved and the attachments it does carry: an id can
- * resolve to a different email than the caller meant, and a bare "not found"
- * would point at the wrong problem.
- */
+/** Every name is matched before anything is written, so one bad name leaves no files behind. */
 export async function saveEmailAttachments(request: SaveAttachmentsRequest): Promise<SavedAttachment[]> {
     const notFound = attachmentNotFoundMessage({
         fileName: '$wanted',

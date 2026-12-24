@@ -1,4 +1,3 @@
-// Composing outgoing mail on macOS: a new email, and a reply to an existing one.
 import { asRow, asString, field, runOsaScript, summaryFields } from './run';
 import {
     accountLookupSnippet,
@@ -15,31 +14,23 @@ import type { ReplyRequest, SendRequest } from '../backend';
 import type { ComposeAs, ReplyEmailResult, SendEmailResult } from '../types';
 
 /**
- * What to do with a composed message. A filed draft leaves its id in
- * `filedDraftId` ("" when it is sent or shown, or when it can't be told).
- * `bind` ties the message to the account it is sent from.
+ * What to do with a composed message. `bind` sets the account it is sent from, and a
+ * filed draft's id is left in `filedDraftId`.
  *
- * A new outgoing message lands in Temporary Items, not Drafts — `open` only
- * shows it — so a windowless draft is moved into Drafts explicitly. `move`
- * reports success even where it silently does nothing, so the folder is
- * confirmed to hold a message it didn't before rather than report a draft that
- * doesn't exist.
+ * A new message lands in Temporary Items, so a draft is moved into Drafts, which is then
+ * checked: `move` reports success even where it silently does nothing.
  *
- * A mailbox the dictionary publishes no account object for (see profile.ts)
- * can't be bound, and into its Drafts `move` and `duplicate` do nothing at all.
- * A reply is filed there the way a person files one instead: opened in its
- * compose window and closed with saving. A new email closed that way goes to On
- * My Computer's Drafts, so it is `madeInDrafts` of the mailbox to begin with, and
- * only shown. Either way the window comes first, as nothing else names the
- * mailbox Outlook will send it from — `account` is `missing value` and `sender`
- * is only a header Outlook does not send by — but the window's title ends
- * "• <address>" with it. A draft another mailbox would send is closed unsaved,
- * deleted and refused.
+ * A mailbox with no account object (see profile.ts) can't be bound, and `move` does
+ * nothing into its Drafts. A reply is filed there as a person files one: by closing its
+ * compose window with saving. A new email closed that way goes to On My Computer's
+ * Drafts, so it is `madeInDrafts` of the mailbox to begin with, and only shown. Either
+ * way the window comes first, as only its title, which ends `• <address>`, names the
+ * mailbox Outlook will send from. A draft another mailbox would send is deleted and
+ * refused.
  *
- * Filing rewrites a message's id, so the draft's id is the one Drafts gained.
- * Another draft can land in the same moment — an autosave of a compose window,
- * a sync — and then the subject tells them apart; a tie is left unnamed rather
- * than guessed, since a caller that keeps the id may later send by it.
+ * Filing rewrites the id, so the draft's is the one Drafts gained. When it gained
+ * several, the subject tells them apart; a tie is left unnamed, since a caller may later
+ * send by the id.
  */
 function dispose(variable: string, as: ComposeAs, acct: MacAccount, madeInDrafts = false): {
     prelude: string;
@@ -63,8 +54,7 @@ ${rootFolderSnippet(acct, 'drafts', 'draftsFolder')}
         set filedSubject to (subject of ${variable}) as string
     end try
 ${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount, madeInDrafts) : `    move ${variable} to draftsFolder`}
-    -- Bound before the loop, so it walks a local list rather than asking
-    -- Outlook for each item in turn.
+    -- Bound first, so that the loop doesn't ask Outlook for each item.
     set draftIdsAfter to id of every message of draftsFolder
     set newIds to {}
     repeat with anId in draftIdsAfter
@@ -87,13 +77,10 @@ ${acct.folderIds ? fileThroughWindow(variable, acct.emailAccount, madeInDrafts) 
 }
 
 /**
- * File `variable` into `draftsFolder` through its compose window, when the probe
- * left `targetAcct` missing; otherwise `move` it, as for any account. See
- * `dispose`. A draft this can't file in the right mailbox's Drafts is deleted, so
- * a refused one can't be sent by hand from the wrong mailbox later. It is then in
- * a Deleted Items folder: the mailbox's, or On My Computer's.
- *
- * Saving is not instant, so Drafts is watched for the draft for a few seconds.
+ * Files `variable` into `draftsFolder` through its compose window when there is no
+ * account object, and by `move` otherwise (see `dispose`). Saving is not instant, so
+ * Drafts is watched for a few seconds. A draft that can't be filed is deleted, so that it
+ * can't be sent by hand from the wrong mailbox later.
  */
 function fileThroughWindow(variable: string, emailAccount: string, madeInDrafts: boolean): string {
     const notFrom = `${failureTag('INVALID_REQUEST')}Outlook would send this draft from another mailbox than `
@@ -129,7 +116,6 @@ ${openWindowSnippet(variable, '        ')}
     end if`;
 }
 
-/** One `make new … recipient` line per entry, keeping a display name when given. */
 function recipientLines(kind: 'to' | 'cc' | 'bcc', entries: readonly string[]): string[] {
     return entries.map(entry => {
         const { name, address } = parseRecipient(entry);
@@ -141,9 +127,8 @@ function recipientLines(kind: 'to' | 'cc' | 'bcc', entries: readonly string[]): 
 }
 
 /**
- * Show `newMsg` from its account when there is an object to set it by, and from
- * whichever mailbox Outlook picks when there isn't; `sendsFrom` is then read off the
- * window's title, the one place that mailbox is named (see `dispose`).
+ * Shows `newMsg` from whichever mailbox Outlook picks when there is no account object to
+ * set it by. `sendsFrom` is then read off the window's title (see `dispose`).
  */
 function showFromAnyMailbox(emailAccount: string): string {
     return `    set sendsFrom to ""
@@ -166,7 +151,6 @@ ${openWindowSnippet('newMsg', '        ')}
     activate`;
 }
 
-/** Send, show or file a new email; a filed draft reports its id. */
 export async function sendEmail(request: SendRequest): Promise<SendEmailResult> {
     const acct = await resolveMacAccount(request.account);
     const anyMailbox = request.as === 'window' && request.allowOtherSender;
@@ -195,15 +179,6 @@ end tell`, 'standard');
     return anyMailbox ? { draftEntryId: '', sendsFrom: raw.trim() } : { draftEntryId: raw.trim() };
 }
 
-/**
- * Reply to an email with the composed HTML above the quoted original.
- *
- * `reply to` builds the same quoted body COM's Reply() returns, so the insertion
- * point is the one thing the platforms must agree on (see WORD_SECTION_ANCHOR).
- * `to` comes back as the reply's resolved addresses: Outlook for Mac exposes
- * recipients as records, and the address is the half worth checking. A filed
- * draft is named by the id Drafts gained, as a new email's is.
- */
 export async function replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
     const id = macMessageId(request.email.entryId);
     const acct = await resolveMacAccount(request.account);
@@ -213,21 +188,17 @@ ${accountLookupSnippet(acct, request.as !== 'draft')}
 ${messageLookupSnippet(id)}
     set repliedTo to ""
     try
-        -- Bind the record before reading its field: a nested
-        -- 'address of (sender of theMsg)' does not coerce.
+        -- Bound first: 'address of (sender of theMsg)' does not coerce.
         set origSender to sender of theMsg
         set repliedTo to (address of origSender) as string
     end try
 ${prelude}
     set theReply to reply to theMsg opening window false ${request.replyAll ? 'reply to all true' : 'without reply to all'}
-    -- Neither of these is wrapped in a try. A swallowed account assignment sends
-    -- from the default mailbox, and a swallowed insertion files a reply missing
-    -- its text — both invisible to the caller if tolerated here. A mailbox with
-    -- no account object to assign is checked when the draft is filed instead.
+    -- Neither is in a try: a failure swallowed here would send from the default mailbox,
+    -- or file a reply missing its text.
 ${bind}
     set content of theReply to my insertAboveQuoted(content of theReply, ${asString(request.html)})
-    -- Read the outgoing fields BEFORE acting: sending moves the item, and the
-    -- reference can't be read afterwards.
+    -- Read BEFORE acting: once it is sent, the reference can't be read.
     set toList to {}
     try
         repeat with r in (every to recipient of theReply)

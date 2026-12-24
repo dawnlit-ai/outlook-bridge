@@ -1,4 +1,3 @@
-// Listing the folders under an Inbox, and filing mail into one.
 import { psArray, psBool, psInt, runPowerShellJson } from './run';
 import { accountScript, DELIVERY_STORE_PS, mailScopeScript } from './scripts';
 import { bool, ITEM_FAILURE_PS, itemFailures, num, record, str, toArray } from './json';
@@ -7,10 +6,8 @@ import { FOLDER_DEPTH, type ListFoldersRequest, type MoveRequest } from '../back
 import type { MailFolder, MoveEmailsResult } from '../types';
 
 /**
- * The folders under an account's Inbox, or from the top of its mailbox,
- * depth-first. From the top, only the mail folders a person sees are listed:
- * the store's root also holds calendars, contacts and tasks, and hidden folders
- * Outlook keeps its own settings in.
+ * From the top of the mailbox, only the mail folders a person sees: the root also holds
+ * calendars, contacts, tasks, and hidden folders of Outlook's own.
  */
 export async function listFolders(request: ListFoldersRequest): Promise<MailFolder[]> {
     const top = request.from === 'mailbox';
@@ -55,12 +52,7 @@ ConvertTo-Json -Depth 3 -InputObject @($rows)
     });
 }
 
-/**
- * File emails into a folder of the account: one under the Inbox, a well-known
- * one by name, or one beside the Inbox. Moving to Deleted Items is how mail is deleted
- * recoverably. Moving rewrites each item's entry id, so the ids passed in are
- * dead afterwards: each one's new id is the EntryID of the item Move() returns.
- */
+/** Moving rewrites an item's entry id: the new one is on the item Move() returns. */
 export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}

@@ -1,5 +1,4 @@
-// Changing what is in a Gmail mailbox's folders: filing mail, deleting it, the
-// template emails kept in one, and the bounce-backs.
+// Filing and deleting mail, and templates, signatures and bounce-backs.
 import { hasCode, OutlookError } from '../errors';
 import { FolderId, MAILBOX_ROOT } from '../mail';
 import { bounceReason, DSN_HEADER_MARKERS, failedRecipients } from '../shared/bounceRules';
@@ -52,7 +51,7 @@ const trash = (session: GmailSession, id: string): Promise<unknown> =>
 
 // ── Labels ───────────────────────────────────────────────────────────────
 
-/** Give a folder the label its mail carries, when it was only there to hold others. */
+/** A folder's label, made when it was only there to hold others. */
 async function labelFor(session: GmailSession, folder: GmailFolder): Promise<string> {
     if (!folder.labelId) {
         const { id } = await session.post<{ id: string }>('labels', {
@@ -91,9 +90,8 @@ async function makeFolder(session: GmailSession, parent: GmailFolder, segments: 
 // ── Filing ───────────────────────────────────────────────────────────────
 
 /**
- * File emails into a folder: each gains its label and loses that of the folder it
- * was in. Its other labels stay, as an email in two of Outlook's folders stays in
- * the other, and so does its id.
+ * Each email gains the folder's label and loses that of the one it was in. Its other
+ * labels stay, and so does its id.
  */
 export async function moveEmails(access: GmailAccess, request: MoveRequest): Promise<MoveEmailsResult> {
     const session = await openSession(access, request.account, 'scan');
@@ -204,9 +202,8 @@ export async function readTemplateEmails(access: GmailAccess, request: ReadTempl
 }
 
 /**
- * Who a saved template is from. Gmail files an email added to a mailbox under Sent as
- * well when it's from the mailbox's own address, and as sent mail it would be kept from
- * being deleted when a newer copy takes its place. `.invalid` is no one's, by design.
+ * Not the mailbox's own address, or Gmail would file a template under Sent as well.
+ * `.invalid` is no one's, by design.
  */
 const TEMPLATE_SENDER = '"Email template" <template@mail.invalid>';
 
@@ -277,7 +274,6 @@ async function findBounces(session: GmailSession, folder: GmailFolder, daysBack:
     }));
 }
 
-/** The bounce-backs in the Inbox and, when asked, Trash. */
 export async function listBounces(access: GmailAccess, request: ListBouncesRequest): Promise<Bounce[]> {
     const session = await openSession(access, request.account, 'scan');
     const top = await readFolders(session);

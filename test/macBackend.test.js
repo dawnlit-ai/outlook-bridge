@@ -1,17 +1,6 @@
-// The macOS backend's two halves that need no Outlook: what goes INTO a script,
-// and what comes back OUT of one.
-//
-// macScripts.test.js compiles every generated script, which needs Outlook
-// installed and so skips in CI — leaving the macOS backend with no coverage
-// there at all, while Windows gets its parse and injection checks on every run.
-// These are the macOS counterparts that do run anywhere: the runner is stubbed,
-// so no Outlook, no mailbox and (except where noted) no osascript is involved.
-//
-// Two properties are checked. Caller text must never escape its AppleScript
-// literal — the counterpart of the PowerShell expandable-string check, since a
-// value that breaks out of a literal becomes code either way. And a script's
-// framed output must decode into the same result shape Windows returns, which
-// is the half compiling a script can say nothing about.
+// The macOS backend with its runner stubbed, so that this runs anywhere, CI included,
+// where macScripts.test.js needs Outlook. Caller text must never escape its AppleScript
+// literal, and a script's output must decode into the shape Windows returns.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -51,17 +40,14 @@ async function decode(operation, responses) {
 // ── Caller text never escapes its AppleScript literal ────────────────────
 
 /**
- * Text built to break out of a double-quoted AppleScript literal and run as
- * code. `OBPROBE` is the sentinel: plain letters, so escaping leaves it intact
- * and it can be found again in the generated script.
+ * Breaks out of a literal that doesn't escape it, and runs as code. `OBPROBE` is plain
+ * letters, so it survives escaping and can be found again.
  */
 const PROBE = 'OBPROBE" & (do shell script "echo pwned") & "tail \\ back "dq" ’curly’';
 
 /**
- * Split a script into its double-quoted literals and the code between them,
- * honouring `\\` escapes and `--` comments (a comment may quote the very
- * patterns this guards against). Returns the code half and the decoded value of
- * every literal.
+ * A script's code, and the decoded value of every double-quoted literal in it, with `--`
+ * comments left out.
  */
 function partition(script) {
     let code = '';
@@ -182,15 +168,11 @@ test('no generated script lets caller text out of its AppleScript literal', asyn
         assert.ok(scripts.length > 0, `${name} generated no script`);
         for (const script of scripts) {
             const {code, literals} = partition(macRun.AS_HANDLERS + script);
-            // The sentinel is plain letters, so it survives escaping verbatim:
-            // finding it in the code half means it left its literal.
+            // Plain letters survive escaping: in the code half, they have left their literal.
             assert.doesNotMatch(code, /OBPROBE/, `${name}: caller text reached the code half of the script`);
             if (script.includes('OBPROBE')) {
-                // Inside a literal is the whole requirement. Not every operation
-                // passes the text through untouched — an attachment's name is
-                // sanitized into a safe file name first — so what is asserted is
-                // containment, not that the bytes survived. `asString` keeping
-                // the text exact is checked on its own, under osascript, below.
+                // Being in a literal is all that is asked: an attachment's name, for one,
+                // is made safe first.
                 assert.ok(
                     literals.some(value => value.includes('OBPROBE')),
                     `${name}: the probe is in the script but in no literal`,
@@ -224,14 +206,9 @@ test('the probe round-trips through asString exactly, under osascript', {skip: n
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-osa-esc-'));
     const file = path.join(dir, 'probe.applescript');
     try {
-        // '& (2 + 2)' is the tell: if the probe escaped its literal, the script
-        // would return a 4 where the text should be — or fail to compile.
+        // Had the probe escaped its literal, this would run its code, or fail to compile.
         fs.writeFileSync(file, `${macRun.AS_HANDLERS}\nreturn ${macRun.asString(PROBE)} & (2 + 2)`, 'utf8');
         const out = execFileSync('osascript', [file], {encoding: 'utf8'}).replace(/\n$/, '');
-        // Coming back byte for byte IS the proof: had the probe escaped, the
-        // `do shell script` it carries would have run and replaced itself with
-        // its own output, and the trailing `& (2 + 2)` would have been consumed
-        // by the injected expression rather than appending a 4.
         assert.equal(out, `${PROBE}4`);
     } finally {
         fs.rmSync(dir, {recursive: true, force: true});
@@ -239,9 +216,7 @@ test('the probe round-trips through asString exactly, under osascript', {skip: n
 });
 
 test('a script file is written as UTF-8 that osascript reads back unchanged', {skip: needsOsascript}, () => {
-    // The Windows runner needs a byte-order mark for PowerShell 5.1 to read its
-    // file as UTF-8; this is the check that osascript needs no such help, and
-    // that a subject in any script is safe to pass through a file.
+    // osascript reads UTF-8 without the byte-order mark PowerShell 5.1 needs.
     const text = 'Ångström — ünïcode “curly” 中文 café';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-osa-utf8-'));
     const file = path.join(dir, 'utf8.applescript');
@@ -352,8 +327,7 @@ test('searchInbox reads the Inbox root when it is one of the folders named, as o
             error
         } = await captureScripts(macRun, ['runOsaScript'], () => outlook.searchInbox(ACCOUNT, filter));
         if (error) throw error;
-        // Decided in the script, against the root's own name: only Outlook
-        // knows what this mailbox calls its Inbox.
+        // Decided in the script: only Outlook knows what this mailbox calls its Inbox.
         assert.match(scripts[0], /set rootScope to \(count of onlyNames\) is 0\s+try\s+if onlyNames contains rootName then set rootScope to true/);
         assert.match(scripts[0], /return my scanFolder\(rootInbox, rootName, cutoff, skipIds, onlyNames, rootScope\)/);
     }
@@ -469,8 +443,7 @@ test('the Move dialog is named the way it lists a folder: its name, then the mai
     const label = script.slice(script.indexOf('set scopeId to id of scopeFolder'), script.indexOf('set movedCount to 0'));
     assert.match(label, /set theFolder to scopeFolder/, 'the chain walked is the destination\'s');
     assert.match(label, /set scopeLeaf to item 1 of chainNames\s+set scopeLabel to scopeLeaf & ", " & "someone@example\.com"/);
-    // Nearest first, so the folders above it are added from the top down:
-    // "Archive, someone@example.com/Inbox".
+    // Nearest first, so added from the end: "Archive, someone@example.com/Inbox".
     assert.match(label, /repeat with i from \(count of chainNames\) to 2 by -1\s+set scopeLabel to scopeLabel & "\/" & \(item i of chainNames\)/);
 });
 
@@ -492,8 +465,7 @@ test('the Move dialog is pressed only when its search shows the one folder, and 
     assert.ok(handler.slice(guard, press).includes('error "Outlook\'s Move dialog finds more than one folder for '), 'other rows are named, and nothing is pressed');
     assert.match(handler.slice(press), /if \(count of messages of mail folder id scopeId\) > countBefore then set landed to true/);
     assert.match(handler.slice(press), /if not landed then error/, 'a press that filed nothing fails as the scripted move would');
-    // Whatever fails, the dialog is cancelled, the email's window closed and
-    // the app that was in front put back.
+    // Whatever fails, the dialog, the email's window and the app in front are put back.
     assert.match(handler, /on error errText number errNum\s+my leaveMoveDialog\(dlg, winId, prevApp\)/);
     const leave = script.slice(script.indexOf('on leaveMoveDialog('), script.indexOf('end leaveMoveDialog'));
     assert.match(leave, /click button "Cancel" of dlg/);
@@ -528,8 +500,7 @@ test('an id macOS cannot use is reported beside the ids that worked', async () =
 });
 
 test('a delete or a move refuses mail it cannot show to be the account\'s, before touching it', async () => {
-    // A message id resolves against the whole application, so this is the
-    // counterpart of Windows resolving every id in the account's own store.
+    // A message id resolves against the whole application.
     const cases = [
         ['delete', 'delete theMsg', () => outlook.deleteEmails(ACCOUNT, ['1263']), ''],
         ['move', 'move theMsg to scopeFolder', () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), row('false', '')],
@@ -541,8 +512,7 @@ test('a delete or a move refuses mail it cannot show to be the account\'s, befor
         const refusal = script.indexOf(`if not inAccount then error "item is in another mailbox, not this account - refusing to ${verb}"`);
         assert.ok(refusal > 0, `${verb}: every item is checked against the account`);
         assert.ok(refusal < script.indexOf(action), `${verb}: and before it is touched`);
-        // Either sign vouches for an item: its folder chain ending at the
-        // account's root folder, or its own account carrying the address.
+        // Either sign will do: the root of its folder chain, or its own account's address.
         assert.match(script, /\(id of cur\) is acctRootId then set inAccount to true/, verb);
         assert.match(script, /\(ownerAddr as string\) is "someone@example\.com" then set inAccount to true/, verb);
     }
@@ -752,12 +722,9 @@ test('listBounces picks the bounce out of the Inbox, mines its failed recipients
     for (const script of scripts) assert.doesNotMatch(script, /^\s*(delete|move) /m);
 });
 
-// The index's sixth field is the structural bounce signal: whether the message's
-// own headers declare it a delivery-status notification. It is what stands in
-// for the MessageClass Windows reads, so these cover the parity it buys.
+// The sixth field is whether the message's own headers declare it a delivery-status notification.
 test('a bounce only its headers give away is still caught', async () => {
-    // A localized subject and an unremarkable sender: no subject phrase and no
-    // daemon fingerprint matches, so before the header read this was a miss.
+    // Neither the subject nor the sender gives it away.
     const bounces = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Unzustellbar: Ratenanfrage', 'Mail Gateway', 'noreply@corp.example', '2026-08-01 09:30', 'true') +
         row('2', 'An ordinary email', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30', 'false'),
@@ -769,8 +736,7 @@ test('a bounce only its headers give away is still caught', async () => {
 });
 
 test('the structural signal outranks the sender fingerprint, as it does on Windows', async () => {
-    // Both signals fire. Windows reports the NDR because the message class is
-    // tested first, so the same message must report the same reason here.
+    // Both signals fire, and Windows tests the message class first.
     const [bounce] = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30', 'true'),
         row('1', 'Delivery failed for bob@example.com'),
@@ -779,8 +745,7 @@ test('the structural signal outranks the sender fingerprint, as it does on Windo
 });
 
 test('a folder whose headers cannot be read still classifies on sender and subject', async () => {
-    // The header read is wrapped in a try, so an unreadable folder yields no
-    // flags at all — the cheaper rules must still find the bounce.
+    // With no flags at all, the cheaper rules must still find it.
     const bounces = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30'),
         row('1', 'Delivery failed for bob@example.com'),
@@ -887,8 +852,7 @@ test('saveEmailAttachments never overwrites, and refuses a name the email does n
         decode(() => outlook.saveEmailAttachments({entryId: '1263'}, ['missing.pdf'], {destDir}), [detail, '']),
         error => {
             assert.equal(error.code, 'NOT_FOUND');
-            // The message names the email that resolved, which is what makes a
-            // stale id visible rather than looking like a missing attachment.
+            // What the email does carry is what makes a stale id visible.
             assert.match(error.message, /Attachments present: inv\.pdf, second\.pdf/);
             return true;
         },
@@ -918,8 +882,7 @@ test('a positional list keeps empty elements, and an empty list stays empty, und
 });
 
 test('a framed field carrying the separators still decodes into one record', () => {
-    // sanitize() strips FIELD and RECORD from a field but leaves LIST alone, so
-    // this is what a subject full of separators looks like by the time it lands.
+    // sanitize() leaves LIST separators alone, as a field may be a list.
     const raw = row('1263', 'Subject with a list sep', `a.pdf${LS}b.pdf`);
     const [record] = macRun.splitRecords(raw);
     const fields = macRun.splitFields(record);
@@ -934,8 +897,7 @@ test('a framed field carrying the separators still decodes into one record', () 
 test('a profile database that cannot be read loses no mailbox AppleScript found', async () => {
     const profile = require('../dist/mac/profile.js');
     const real = {readdirSync: fs.readdirSync, existsSync: fs.existsSync, statSync: fs.statSync};
-    // readdir succeeds and the file is there, but stat is refused — the shape a
-    // half-granted Full Disk Access, or Outlook rewriting a profile mid-call, takes.
+    // The file is there but stat is refused, as when Outlook rewrites a profile mid-call.
     fs.readdirSync = () => ['Main Profile', 'Other Profile'];
     fs.existsSync = () => true;
     fs.statSync = () => {

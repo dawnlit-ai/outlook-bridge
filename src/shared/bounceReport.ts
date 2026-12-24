@@ -1,6 +1,3 @@
-// Measuring what was sent against what bounced. Both reads are platform work
-// (listBounces, readSentRecipientGroups); putting them side by side is the same
-// everywhere, so it is done once here.
 import type { SentRecipientGroup } from '../backend';
 import type { Bounce, BouncedSend, BounceReport } from '../types';
 
@@ -9,13 +6,9 @@ function distinctLowerCase(addresses: readonly string[]): string[] {
 }
 
 /**
- * Every sent message with a bounced recipient, newest first, and the bounced
- * addresses no sent message accounts for.
- *
- * Kept per message rather than per address or domain: a message's recipient
- * set is the one grouping a mailbox actually records, and whether a failure
- * means anything — one colleague gone, or nobody reached at all — depends on
- * what else that same message went to.
+ * The sent messages with a bounced recipient, newest first, and the bounced addresses
+ * none of them account for. Kept per message, since what a failure means depends on who
+ * else that message reached.
  */
 export function buildBounceReport(bounces: readonly Bounce[], sent: readonly SentRecipientGroup[]): BounceReport {
     const bounced = distinctLowerCase(bounces.flatMap(bounce => bounce.failedRecipients));

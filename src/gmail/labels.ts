@@ -1,9 +1,5 @@
-// Gmail's labels as Outlook's folders.
-//
-// Gmail has no folders: a message carries labels, and a label named `A/B` is
-// shown inside `A`. Outlook shows those labels as a folder tree, with the ones
-// named `INBOX/…` under the Inbox and every other beside it. This builds the same
-// tree, so a folder path means the same mail whichever way it is read.
+// Gmail's labels as the folders Outlook shows them as: one named `A/B` is inside `A`, and
+// those named `INBOX/…` are under the Inbox, with every other beside it.
 import { OutlookError } from '../errors';
 import { FolderId, MAILBOX_ROOT } from '../mail';
 import type { MailFolderRef } from '../backend';
@@ -21,14 +17,14 @@ export interface GmailFolder {
     path: string;
     /** Its label's name, `INBOX/Invoices`; '' for the top of the mailbox. */
     labelName: string;
-    /** The label its mail carries; absent for a folder that is only there to hold others. */
+    /** Absent for a folder that is only there to hold others. */
     labelId?: string;
     /** The role it has in Outlook, when it has one. */
     rootId?: number;
     children: GmailFolder[];
 }
 
-/** The labels that are folders in Outlook, in the order listed. Gmail's others (Starred, Unread, the tabs) are marks on mail. */
+/** In the order listed. Gmail's other labels (Starred, Unread, the tabs) are marks on mail. */
 const SYSTEM_FOLDERS: readonly { labelId: string; name: string; rootId: number }[] = [
     { labelId: 'INBOX', name: 'Inbox', rootId: FolderId.Inbox },
     { labelId: 'DRAFT', name: 'Drafts', rootId: FolderId.Drafts },
@@ -39,7 +35,7 @@ const SYSTEM_FOLDERS: readonly { labelId: string; name: string; rootId: number }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** The child of this name: exactly, or ignoring case, as Outlook does. */
+/** Exactly, or else ignoring case, as Outlook does. */
 export function childNamed(parent: GmailFolder, name: string): GmailFolder | undefined {
     return parent.children.find(f => f.name === name) ?? parent.children.find(f => same(f.name, name));
 }
@@ -99,10 +95,9 @@ export function searchBelow(parent: GmailFolder, name: string, depth: number): G
 }
 
 /**
- * The folder a reference names, found as Outlook's is: each segment a folder in
- * the one before, or for a bare name under a well-known folder, the first by that
- * name up to three levels down. NOT_FOUND when there is none, naming what the
- * last folder reached does hold.
+ * Found as Outlook's is: each segment in the one before, or a bare name up to three
+ * levels below a well-known folder. NOT_FOUND names what the last folder reached does
+ * hold.
  */
 export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string): GmailFolder {
     const root = ref.rootId === MAILBOX_ROOT ? top : top.children.find(f => f.rootId === ref.rootId);
@@ -121,15 +116,13 @@ export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string):
     return folder;
 }
 
-/** The Inbox. */
 export function inboxOf(top: GmailFolder): GmailFolder {
     return top.children.find(f => f.rootId === FolderId.Inbox)!;
 }
 
 /**
- * The one folder an email with these labels counts as being in: Trash and Spam before
- * any other, then the first a walk from the Inbox reaches, as a search reports it.
- * Undefined for mail in none, which is only in All Mail.
+ * The one folder an email counts as being in: Trash and Spam before any other, then the
+ * first a walk from the Inbox reaches. Undefined for mail that is only in All Mail.
  */
 export function folderOf(top: GmailFolder, labelIds: readonly string[]): GmailFolder | undefined {
     const first = (folder: GmailFolder): GmailFolder | undefined => {
@@ -152,7 +145,6 @@ export function folderOf(top: GmailFolder, labelIds: readonly string[]): GmailFo
     return undefined;
 }
 
-/** Whether a list of folders, by full path or bare name, names this one. */
 export function isNamed(folder: GmailFolder, names: readonly string[]): boolean {
     return names.some(name => same(name, folder.name) || same(name, folder.path));
 }

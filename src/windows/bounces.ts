@@ -1,4 +1,3 @@
-// Bounce-backs: finding them, and mining them for the addresses that failed.
 import { psArray, psInt, psString, runPowerShellJson } from './run';
 import { accountScript, cutoffScript, DELIVERY_STORE_PS, itemsSinceScript, stampPs } from './scripts';
 import { record, str, strList, toArray } from './json';
@@ -17,12 +16,9 @@ import type { ListBouncesRequest, SentGroupsRequest, SentRecipientGroup } from '
 import type { Bounce } from '../types';
 
 /**
- * The classifier, generated from the shared rules so Windows and macOS can't
- * disagree about what a bounce is. Defines `Get-Bounce`, which returns null for
- * an item that isn't a bounce and a row describing one that is.
- *
- * The body is read only after a cheaper signal (class, sender, subject) has
- * matched — that ordering is what keeps a large-inbox scan affordable.
+ * Defines `Get-Bounce`, generated from the shared rules: a row for a bounce, null for
+ * anything else. The body is read only once the class, sender or subject has matched,
+ * which keeps a scan of a large Inbox affordable.
  */
 function bounceClassifierScript(): string {
     return `
@@ -80,12 +76,8 @@ function Get-Bounce($item) {
 }
 
 /**
- * The bounce-backs in an account's Inbox and, when asked, its Deleted Items — so
- * what bounced can still be measured after the bounces were cleaned away.
- *
- * An Inbox that can't be opened fails the call, rather than passing for one with
- * no bounces in it. Deleted Items is an extra: a mailbox shared without it is
- * read by its Inbox alone.
+ * An Inbox that can't be opened fails the call, rather than pass for one with no bounces.
+ * Deleted Items is an extra, and skipped in a mailbox shared without it.
  */
 export async function listBounces(request: ListBouncesRequest): Promise<Bounce[]> {
     const deletedItems = request.includeDeletedItems
@@ -130,10 +122,6 @@ ConvertTo-Json -Depth 4 -InputObject @($bounces)
     });
 }
 
-/**
- * Sent Items within the window, each message with the full SMTP address set it
- * went to (To + CC + BCC), newest first.
- */
 export async function readSentRecipientGroups(request: SentGroupsRequest): Promise<SentRecipientGroup[]> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}

@@ -1,7 +1,4 @@
-// What the package exports, and bridges with settings of their own.
-//
-// Nothing here touches Outlook: bridges are built over a recording fake
-// backend, or over none at all for the unsupported-platform case.
+// What the package exports, and bridges with settings of their own. Nothing here touches Outlook.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

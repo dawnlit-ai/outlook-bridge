@@ -1,6 +1,4 @@
-// Folder strings, subject globs, reply prefixes and quote splitting: pure,
-// platform-neutral, and shared by both backends — so a regression here is wrong
-// on Windows AND macOS at once.
+// Folder strings, subject globs, reply prefixes and quote splitting.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

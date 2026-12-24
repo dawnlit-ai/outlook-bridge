@@ -1,9 +1,4 @@
-// The PowerShell fragments more than one Windows operation is built from.
-//
-// A fragment lives here once two modules emit it; one used by a single
-// operation stays beside that operation, where its rules read next to the code
-// relying on them. Every fragment follows run.ts's escaping rule: caller text
-// only ever appears as a psString literal.
+// The PowerShell fragments more than one operation is built from.
 import { psArray, psBool, psInt, psString } from './run';
 import { failureTag } from '../errors';
 import { MAILBOX_ROOT } from '../mail';
@@ -11,11 +6,8 @@ import type { MailFolderRef } from '../backend';
 import type { EmailRef } from '../types';
 
 /**
- * Open the MAPI session, binding `$outlook` and `$ns`.
- *
- * `Logon()` is a no-op against an Outlook that is already running and starts
- * one that isn't, which removes a class of "works only while Outlook is open"
- * failure.
+ * Binds `$outlook` and `$ns`. `Logon()` starts an Outlook that isn't running, and does
+ * nothing to one that is.
  */
 export const SESSION_PS = `
 $outlook = New-Object -ComObject Outlook.Application
@@ -24,20 +16,12 @@ $ns.Logon()
 `;
 
 /**
- * The session plus the mailbox an address names; binds `$target`, `$account`
- * and `$storeFolder`.
+ * Binds `$target`, `$account` and `$storeFolder` for an address, or fails: a bad address
+ * must not silently read or send from the default mailbox.
  *
- * An address can name a mailbox two ways, and only one is an Account. A mailbox
- * mounted as a secondary store — a shared mailbox, or one added after Outlook
- * started — has no Account object, so both are resolved and EITHER is enough:
- * `$account` is null for a store-only mailbox, and the operations that need an
- * identity to act as (sending) check for it themselves.
- *
- * Never falls back to the default account: a bad address must not silently
- * read or send from the wrong mailbox.
- *
- * The store is matched on the address BEFORE the account's display name, so a
- * profile where the two differ selects the same folders it always has.
+ * A shared mailbox, or one added since Outlook started, has a store but no Account. So
+ * `$account` can be null, and sending checks for that. The store is matched on the
+ * address BEFORE the account's display name, as the two can differ.
  */
 export function accountScript(emailAccount: string): string {
     return `${SESSION_PS}
@@ -62,11 +46,8 @@ if ($account -eq $null -and $storeFolder -eq $null) {
 }
 
 /**
- * The mailbox's store as `$store` (and its id as `$storeId`), reached through
- * the account's delivery store. Requires `accountScript`.
- *
- * Falls back to the resolved store folder, because a store-only mailbox has no
- * account to read a delivery store off.
+ * Binds `$store` and `$storeId` through the account's delivery store, or for a mailbox
+ * with no account its store folder. Requires `accountScript`.
  */
 export const DELIVERY_STORE_PS = `
 $store = if ($account -ne $null) { $account.DeliveryStore } else { $storeFolder.Store }
@@ -74,13 +55,10 @@ $storeId = $store.StoreID
 `;
 
 /**
- * The mailbox's store as `$store`, reached through the namespace's top-level
- * folder for it. Requires `accountScript`.
- *
- * Kept beside DELIVERY_STORE_PS rather than replaced by it: the readers resolve
- * their store this way, and on a profile where a mailbox is open under a display
- * name that differs from its delivery store's, the two routes do not select the
- * same folders. Each operation keeps the route it was verified against.
+ * Binds `$store` and `$storeId` through the mailbox's top-level folder. Where a mailbox
+ * is open under another display name, this and DELIVERY_STORE_PS select different
+ * folders, so each operation keeps the one it was verified against. Requires
+ * `accountScript`.
  */
 export const NAMED_STORE_PS = `
 if ($storeFolder -eq $null) {
@@ -91,11 +69,8 @@ $storeId = $store.StoreID
 `;
 
 /**
- * Resolve one email into `$item`, or fail as NOT_FOUND.
- *
- * The StoreID is tried first, since it lets an id from any mounted mailbox
- * resolve; the bare lookup (default store) is the fallback for a caller holding
- * a stale StoreID or none.
+ * Binds `$item`, or fails as NOT_FOUND. An id resolves in any mounted mailbox with its
+ * StoreID; without one, or with a stale one, only in the default store.
  */
 export function itemLookupScript(email: EmailRef): string {
     const byStore = email.storeId
@@ -113,10 +88,8 @@ if ($item -eq $null) {
 }
 
 /**
- * The sender's SMTP address as `$senderSmtp`. Requires `$item`.
- *
- * An Exchange sender's SenderEmailAddress is an X.500 DN, not an address; a
- * caller replying to it or matching it against anything needs the address.
+ * Binds `$senderSmtp`. An Exchange sender's SenderEmailAddress is an X.500 name, not an
+ * address. Requires `$item`.
  */
 export const SENDER_SMTP_PS = `
 $senderSmtp = ''
@@ -126,18 +99,10 @@ try {
 if (-not $senderSmtp) { try { $senderSmtp = [string]$item.SenderEmailAddress } catch {} }
 `;
 
-/**
- * `$bodyRaw` as every listing prints it. Bodies cross the PowerShell boundary
- * base64-encoded: they carry quotes, control characters and non-ASCII that would
- * otherwise have to survive JSON escaping in two languages intact.
- */
+/** `$bodyRaw` in base64, so that quotes, control characters and non-ASCII arrive intact. */
 export const BODY_B64_PS = '[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$bodyRaw))';
 
-/**
- * A date expression rendered as the timestamp every result carries: local time
- * as 'yyyy-MM-dd HH:mm', which sorts correctly as a plain string and is what
- * macOS's `isoDate` handler produces.
- */
+/** A date as every result carries it, the same as macOS's `isoDate`. */
 export function stampPs(dateExpression: string): string {
     return `${dateExpression}.ToString('yyyy-MM-dd HH:mm')`;
 }
@@ -158,14 +123,10 @@ function Find-FolderByName($root, [string]$name, [int]$depth) {
 `;
 
 /**
- * `$cutoff`, the moment `daysBack` days ago, and `$cutoffFilter`, that moment
- * as a date string for an `Items.Restrict` filter.
- *
- * Restrict parses date strings in the machine's own regional format, so the
- * string is formatted in it ('g': short date and time) rather than a fixed
- * pattern — 'MM/dd/yyyy' reads as a different day on a day-first locale. Every
- * reader re-checks each item against `$cutoff` too, so the window holds even
- * where a store reads the filter loosely.
+ * Binds `$cutoff`, `daysBack` days ago, and `$cutoffFilter`, the same for
+ * `Items.Restrict`. That reads dates in the machine's own format, so a fixed one would be
+ * another day on a day-first locale. Readers check each item against `$cutoff` too, as
+ * some stores read the filter loosely.
  */
 export function cutoffScript(daysBack: number): string {
     return `
@@ -175,9 +136,8 @@ $cutoffFilter = $cutoff.ToString('g').Replace("'", "''")
 }
 
 /**
- * `$filtered` = the items of `$<folderVariable>` with `property` on or after
- * `$cutoff`. Requires `cutoffScript`. A store that rejects the filter outright
- * yields every item instead, which the per-item re-check then narrows.
+ * Binds `$filtered` to the folder's items since `$cutoff`, or to all of them on a store
+ * that rejects the filter. Requires `cutoffScript`.
  */
 export function itemsSinceScript(folderVariable: string, property: string): string {
     return `
@@ -187,17 +147,12 @@ try { $filtered = $${folderVariable}.Items.Restrict("[${property}] >= '$cutoffFi
 }
 
 /**
- * Resolve `$scope` from `$store`: a well-known root, or the top of the mailbox,
- * walked down through any further segments. Also binds `$scopeCreated`.
+ * Binds `$scope` to the folder a reference names, and `$scopeCreated`. Requires `$store`.
  *
- * Segments match direct children; under a well-known root, a bare name that
- * isn't a direct child falls back to a recursive search, so one folder string
- * works across operations. From the top of the mailbox it doesn't: the caller
- * named the folder there, and a search from the top would reach into Sent Items
- * and Deleted Items. A missing folder fails as NOT_FOUND naming what the caller
- * typed and what the deepest folder reached does hold — never a silent fall
- * back to the root. With `createMissing`, the whole missing chain is created
- * instead.
+ * A bare name that isn't directly under a well-known root is searched for below it. From
+ * the top of the mailbox it isn't, as that would reach into Sent Items and Deleted Items.
+ * A missing folder fails as NOT_FOUND, naming what the deepest one reached does hold, or
+ * with `createMissing` is made.
  */
 export function mailScopeScript(ref: MailFolderRef, folderLabel: string, createMissing = false): string {
     const top = ref.rootId === MAILBOX_ROOT;

@@ -1,9 +1,4 @@
-// Running one interpreter process: the part both platforms' runners share.
-//
-// Each platform decides how its script reaches the interpreter and how a
-// failure reads in that interpreter's stderr. Everything else — the settings a
-// run takes, telling an abort from a timeout, and reporting the run for
-// debugging — happens here, once.
+// Running one interpreter process, for both platforms' runners.
 import { execFile } from 'child_process';
 import { classifyRunFailure, type ScriptRunner } from '../errors';
 import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
@@ -12,7 +7,7 @@ export interface ScriptProcess {
     runner: ScriptRunner;
     command: string;
     args: readonly string[];
-    /** The script exactly as it runs, for errors and debugging. */
+    /** As it runs, for errors and debugging. */
     script: string;
     budget: RunBudget;
 
@@ -23,7 +18,6 @@ export interface ScriptProcess {
 /** A guard against a runaway script, far above what a wide search with every body prints. */
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
-/** Run one script to completion and return what it printed, rejecting with the most specific OutlookError on failure. */
 export function runScriptProcess(run: ScriptProcess): Promise<string> {
     const { signal } = getConfig();
     const timeout = timeoutFor(run.budget);
@@ -32,8 +26,7 @@ export function runScriptProcess(run: ScriptProcess): Promise<string> {
         execFile(
             run.command,
             [...run.args],
-            // windowsHide keeps a GUI host (an Electron app, say) from flashing a
-            // console window on every run.
+            // Keeps a GUI host, such as an Electron app, from flashing a console window.
             { maxBuffer: MAX_OUTPUT_BYTES, timeout, signal, windowsHide: true, encoding: 'utf8' },
             (error, stdout, stderr) => {
                 const durationMs = Date.now() - startedAt;

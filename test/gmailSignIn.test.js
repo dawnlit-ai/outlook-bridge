@@ -1,5 +1,4 @@
-// Signing in to Google, against a Google of its own: `fetch` answers for its token
-// service, and the "browser" is a request to this computer. Nothing leaves it.
+// Signing in, with Google's token service and the browser both faked. Nothing leaves this computer.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');

@@ -1,15 +1,12 @@
-// Checks the Gmail operations on Gmail itself. `npm test` runs them over a mailbox in
-// memory, which shows what this package asks of Gmail, not what Gmail makes of it.
+// Checks the Gmail operations on Gmail itself, where `npm test` has only a mailbox in
+// memory.
 //
 //   npm run smoke:gmail -- test@example.com --client ~/Downloads/client_secret_….json
 //
-// --client is the file Google gives for a client of type "Desktop app".
-//
-// It signs in through the browser, to that mailbox and no other, and keeps the sign-in
-// only until it ends. It sends two emails, both from the mailbox to itself. Everything
-// it makes has the run's name on it, and nothing else is changed: at the end its emails
-// and drafts go to Trash, and its labels are taken off. Two checks ask what the browser
-// shows, as only a person can say. Ctrl+C stops it, and it still clears up.
+// --client is the file Google gives for a client of type "Desktop app". This signs in
+// through the browser, and sends two emails from the mailbox to itself. Everything it
+// makes has the run's name on it, and at the end, or on Ctrl+C, goes to Trash or is
+// removed. Nothing else is changed.
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const fs = require('node:fs');
@@ -101,7 +98,7 @@ async function eventually(look, ms) {
     }
 }
 
-/** Run one check and say how it went. Gives what the check does, for others to go on from; undefined when it failed. */
+/** Run one check and say how it went. Returns what it gave, or undefined when it failed. */
 async function check(what, run) {
     if (stop.signal.aborted) return undefined;
     try {

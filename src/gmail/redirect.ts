@@ -1,10 +1,9 @@
-// Waiting for the browser to come back from a sign-in page: a server on this
-// computer's loopback address, as OAuth has a desktop app do it.
+// Waiting for the browser to come back from a sign-in page, on this computer's loopback
+// address, as OAuth has a desktop app do it.
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { OutlookError } from '../errors';
 
-/** How long the browser has to come back before the sign-in is given up. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 
 const escapeHtml = (s: string): string =>

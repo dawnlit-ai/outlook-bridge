@@ -1,5 +1,3 @@
-// Template emails: ordinary mail items kept in a mailbox folder and reused as
-// email bodies.
 import { psBool, psInt, psString, runPowerShellJson, scriptInput } from './run';
 import { accountScript, DELIVERY_STORE_PS, FIND_FOLDER_PS, stampPs } from './scripts';
 import { bool, record, str, toArray } from './json';
@@ -14,9 +12,8 @@ import type { ReadTemplatesRequest, SaveTemplateRequest } from '../backend';
 import type { SaveTemplateResult, TemplateFolderResult } from '../types';
 
 /**
- * The template emails in a mailbox folder, newest first. A missing folder is
- * reported as folderFound:false with the mailbox's top-level folder names
- * rather than thrown, so a caller can offer to create it.
+ * A missing folder is reported, with the top-level folder names, rather than thrown, so
+ * that a caller can offer to create it.
  */
 export async function readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
@@ -39,8 +36,7 @@ $items = $folder.Items
 $items.Sort('[LastModificationTime]', $true)
 $rows = @()
 $count = $items.Count
-# Without a subject the sort does the capping, newest first. With one, the whole
-# folder is scanned — the template wanted need not be among the newest.
+# With a subject the whole folder is scanned: the one wanted need not be among the newest.
 for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
     $item = $null
     try { $item = $items.Item($i) } catch { continue }
@@ -56,15 +52,10 @@ for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
     $markers = ''
     if ($includeBody) {
         try { $html = [string]$item.HTMLBody } catch {}
-        # Embedded (cid:) images are attachments of the TEMPLATE item, so they
-        # would show as broken placeholders anywhere else.
         $html = [regex]::Replace($html, ${psString(EMBEDDED_IMAGE_SOURCE)}, '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
         if ($html.Length -gt $maxHtml) { $html = $html.Substring(0, $maxHtml) }
     } else {
-        # No body asked for: a short preview, plus the section and placeholder
-        # markers scanned here from the full plain text — so a caller can confirm
-        # a template is intact without its body crossing stdout. Word can split a
-        # marker across tags in the HTML but not in the plain text.
+        # A short preview, and the markers, scanned here so that the body needn't cross stdout.
         $plain = ''
         try { $plain = [string]$item.Body } catch {}
         $found = @()
@@ -101,9 +92,7 @@ ConvertTo-Json -Depth 4 -InputObject ([PSCustomObject]@{
         templates: toArray(e.templates).map(row => {
             const t = record(row);
             const html = str(t.htmlBody);
-            // With the HTML in hand it is authoritative (markers survive Word
-            // splitting them across tags); without it, the markers the script
-            // scanned out of the plain text stand in.
+            // Without the HTML, the markers the script found in the plain text stand in.
             const markers = findTemplateMarkers(request.includeBody ? html : str(t.markers));
             return {
                 entryId: str(t.entryId),
@@ -119,10 +108,6 @@ ConvertTo-Json -Depth 4 -InputObject ([PSCustomObject]@{
     };
 }
 
-/**
- * Save a new template email into a folder, creating the folder at the mailbox
- * root when absent. Always adds a new item — never overwrites one.
- */
 export async function saveTemplateEmail(request: SaveTemplateRequest): Promise<SaveTemplateResult> {
     const body = scriptInput('template-body', request.htmlBody);
     try {

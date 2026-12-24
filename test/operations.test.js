@@ -1,6 +1,4 @@
-// The public operations over a fake backend: what each one validates, which
-// defaults it applies, and the shared work it does before a platform sees the
-// request. Runs anywhere — this is the layer both platforms have in common.
+// The public operations over a fake backend: their checks, defaults and shared work.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

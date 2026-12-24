@@ -1,9 +1,3 @@
-// Saving attachments off an email.
-//
-// Two runs: the first reads the email's identity and attachment names, the
-// matching and file naming happen in TypeScript against shared/attachmentMatch,
-// and the second run saves what matched. That keeps one definition of "does this
-// name match", one wording for the error, and one file-naming rule.
 import fs from 'fs';
 import { asInt, asRow, asString, runOsaScript, summaryFields } from './run';
 import {
@@ -24,9 +18,8 @@ import type { SaveAttachmentsRequest } from '../backend';
 import type { SavedAttachment } from '../types';
 
 /**
- * Save the named attachments of one email, in the order named. Every name is
- * matched before anything is written, so a batch with one bad name fails
- * without having saved half its files.
+ * Two runs: one reads the names, and one saves the files once every name has matched, so
+ * one bad name leaves no files behind.
  */
 export async function saveEmailAttachments(request: SaveAttachmentsRequest): Promise<SavedAttachment[]> {
     const id = macMessageId(request.email.entryId);

@@ -1,9 +1,5 @@
-// Bounce-backs: finding them, and mining them for the addresses that failed.
-//
-// Windows classifies inside PowerShell, after Restrict has narrowed the set.
-// AppleScript has no Restrict, so a folder is indexed with bulk property reads
-// and the SAME rules (shared/bounceRules) run here in TypeScript. Only matches
-// have their bodies read, which keeps either version affordable.
+// AppleScript has no Restrict, so a folder is indexed with bulk property reads and the
+// shared rules run here. Only the matches have their bodies read.
 import {
     asIdList,
     asInt,
@@ -34,19 +30,13 @@ interface IndexedMessage {
     senderName: string;
     senderEmail: string;
     receivedTime: string;
-    /** Whether the message's own headers declare it a delivery-status notification. */
+    /** By its own headers: see DSN_HEADER_MARKERS. */
     isNonDeliveryReport: boolean;
 }
 
 /**
- * Index one well-known folder's messages within the window: everything the
- * classifier needs, in bulk reads — `sender of every message` hands back a list
- * of records AppleScript reads locally, so the whole index is five Apple events.
- *
- * The fifth is the header block, which carries the structural bounce signal (see
- * DSN_HEADER_MARKERS). Headers are bulkier than the other properties, so they
- * are tested in AppleScript and cross the boundary as one flag per message
- * rather than as text.
+ * One folder's messages within the window, in five Apple events. Headers are bulky, so
+ * they are tested in AppleScript and cross over as one flag per message.
  */
 async function indexFolder(emailAccount: string, folderTerm: string, daysBack: number): Promise<IndexedMessage[]> {
     const acct = await resolveMacAccount(emailAccount);
@@ -65,11 +55,7 @@ ${rootFolderSnippet(acct, folderTerm, 'scanFolder')}
     on error
         set sndList to {}
     end try
-    -- Outlook for Mac publishes no MessageClass, so the delivery-status headers
-    -- the report arrived with are the structural signal instead. A folder whose
-    -- headers can't be read leaves the list empty and every flag false, which
-    -- classifies on the sender and subject rules alone — the behaviour before
-    -- this read existed, never an error.
+    -- Without its headers, a folder is classified on senders and subjects alone.
     try
         set hdrList to headers of every message of scanFolder
     on error
@@ -120,7 +106,6 @@ end tell`, 'scan');
     });
 }
 
-/** The plain-text bodies of the given messages, by id. */
 async function readBodies(ids: readonly string[]): Promise<Map<string, string>> {
     const bodies = new Map<string, string>();
     if (ids.length === 0) return bodies;
@@ -142,7 +127,6 @@ end tell`, 'scan');
     return bodies;
 }
 
-/** Classify an index, then fill each match's failed recipients from its body. */
 async function collectBounces(indexed: readonly IndexedMessage[], accountAddress: string): Promise<Bounce[]> {
     const matched = indexed
         .map(message => ({ message, reason: bounceReason(message) }))
@@ -160,11 +144,6 @@ async function collectBounces(indexed: readonly IndexedMessage[], accountAddress
     }));
 }
 
-/**
- * The bounce-backs in the Inbox and, when asked, Deleted Items. The same three
- * signals Windows uses apply, in the same order: a report that declares itself
- * one in its headers, then the sender fingerprint, then the subject phrases.
- */
 export async function listBounces(request: ListBouncesRequest): Promise<Bounce[]> {
     const terms = request.includeDeletedItems ? ['inbox', 'deleted items'] : ['inbox'];
     const bounces: Bounce[] = [];
@@ -175,9 +154,8 @@ export async function listBounces(request: ListBouncesRequest): Promise<Bounce[]
 }
 
 /**
- * Sent Items within the window, each message with every address it went to,
- * newest first. Indexed on `time sent` — outgoing mail's own stamp; indexing on
- * `time received` yields an empty set that looks exactly like an empty folder.
+ * Indexed on `time sent`: on `time received`, outgoing mail yields nothing, as if the
+ * folder were empty.
  */
 export async function readSentRecipientGroups(request: SentGroupsRequest): Promise<SentRecipientGroup[]> {
     const acct = await resolveMacAccount(request.account);
@@ -210,7 +188,7 @@ end tell`, 'scan')).map(record => {
     const chosen = indexed.slice(0, request.limit);
     if (chosen.length === 0) return [];
 
-    // Pass 2 — recipients, which can only be read message by message.
+    // Recipients can only be read message by message.
     const recipientsById = new Map<string, string[]>();
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
     set out to ""

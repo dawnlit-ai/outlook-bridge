@@ -1,48 +1,35 @@
-// Finding an email again from what was kept about it: the rules, as pure
-// functions. The search itself is an ordinary searchInbox per mailbox;
-// what lives here is how narrow that search can be made, and which of its
-// results is the email.
-//
-// The rules never guess. Every field the description gives has to agree, and at
-// least two have to be given, because a subject alone names every message in a
-// thread. A miss stays a miss rather than returning somebody else's email.
+// Finding an email again from what was kept about it: how narrow the search can be, and
+// which of its results is the email. This never guesses: every field given has to agree,
+// and at least two are needed, since a subject alone names a whole thread.
 import { threadSubject } from '../mail';
 import { OutlookError } from '../errors';
 import type { RawEmail } from '../backend';
 
-/** The fields a match is judged on, trimmed; blank means not given. */
 export interface WantedEmail {
     readonly subject?: string;
     readonly sender?: string;
     readonly receivedTime?: string;
 }
 
-/** `yyyy-MM-dd`, optionally followed by ` HH:mm` — how both platforms stamp a received time. */
+/** `yyyy-MM-dd`, optionally followed by ` HH:mm`. */
 const STAMP = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2})?/;
 
-/** An address inside a sender string, which may be a name, an address, or both. */
 const ADDRESS = /[^\s<>,;"']+@[^\s<>,;"']+/;
 
 const DAY_MS = 86_400_000;
 
 const subjectKey = (subject: string): string => threadSubject(subject).toLowerCase();
 
-/**
- * The stamp in the listings' own form (`yyyy-MM-dd HH:mm`), or '' when it isn't
- * a stamp at all — which is then treated as not given, since it can't disagree
- * with anything.
- */
+/** The stamp as listings write it, or '' for anything else, which then counts as not given. */
 function stampOf(receivedTime: string | undefined): string {
     const match = STAMP.exec((receivedTime ?? '').trim());
     return match ? match[0].replace('T', ' ') : '';
 }
 
-/** How many of the three fields the description actually gives. */
 function recordedCount(wanted: WantedEmail): number {
     return (wanted.subject ? 1 : 0) + (wanted.sender ? 1 : 0) + (stampOf(wanted.receivedTime) ? 1 : 0);
 }
 
-/** INVALID_REQUEST unless the description gives enough to tell one email from its thread. */
 export function requireDescribed(wanted: WantedEmail): void {
     if (recordedCount(wanted) < 2) {
         throw new OutlookError('INVALID_REQUEST', 'Describe the email by at least two of subject, sender and receivedTime (as yyyy-MM-dd HH:mm): '
@@ -52,12 +39,9 @@ export function requireDescribed(wanted: WantedEmail): void {
 }
 
 /**
- * The subject glob to prefilter a search with: the longest run of plain
- * characters in the subject, or undefined when there's no run of four.
- *
- * A subject can hold an apostrophe or a `*`, and the prefilter becomes a query
- * on some stores; it only has to be selective, since every result is judged on
- * the whole subject afterwards.
+ * A glob to narrow the search: the longest run of plain characters in the subject, as an
+ * apostrophe or a `*` could upset a store's query. It only has to be selective, since
+ * each result is judged on its whole subject.
  */
 export function subjectPrefilter(subject: string | undefined): string | undefined {
     const longest = (threadSubject(subject ?? '').match(/[A-Za-z0-9 ._-]+/g) ?? [])
@@ -67,9 +51,8 @@ export function subjectPrefilter(subject: string | undefined): string | undefine
 }
 
 /**
- * How far back a search has to reach to cover the day the email arrived, or
- * `fallback` when no day is known. Two days of slack cover whichever timezone
- * the stamp was written in, and a search started either side of midnight.
+ * How far back to search to cover the day the email arrived. Two days of slack cover any
+ * timezone, and a search either side of midnight.
  */
 export function daysBackFor(receivedTime: string | undefined, fallback: number, now = Date.now()): number {
     const stamp = stampOf(receivedTime);
@@ -79,7 +62,6 @@ export function daysBackFor(receivedTime: string | undefined, fallback: number, 
     return Math.max(1, Math.floor((now - day) / DAY_MS) + 2);
 }
 
-/** Whether a found email came from the sender described. */
 function senderMatches(wanted: string, match: RawEmail): boolean {
     const want = wanted.toLowerCase();
     const address = ADDRESS.exec(want)?.[0];
@@ -89,11 +71,8 @@ function senderMatches(wanted: string, match: RawEmail): boolean {
 }
 
 /**
- * How well a found email answers the description, or 0 for "not this one".
- *
- * Disagreement on any given field disqualifies outright. Agreement is then
- * ranked, so an exact minute beats the same day: a sender who wrote twice in
- * one afternoon still resolves to the email described.
+ * How well an email answers the description; 0 when any given field disagrees. An exact
+ * minute beats the same day, to tell apart two emails from one afternoon.
  */
 function matchScore(wanted: WantedEmail, match: RawEmail): number {
     if (recordedCount(wanted) < 2) return 0;
@@ -111,7 +90,6 @@ function matchScore(wanted: WantedEmail, match: RawEmail): number {
     return (wantSubject ? 1 : 0) + (wanted.sender ? 2 : 0) + (sameMinute ? 3 : sameDay ? 1 : 0);
 }
 
-/** The best match, or null when nothing agrees with the description. */
 export function bestMatch(wanted: WantedEmail, matches: readonly RawEmail[]): RawEmail | null {
     let best: RawEmail | null = null;
     let bestScore = 0;
@@ -125,10 +103,7 @@ export function bestMatch(wanted: WantedEmail, matches: readonly RawEmail[]): Ra
     return best;
 }
 
-/**
- * Accounts in the order to search them: the one a listing's folderPath names
- * first (`\\team@example.com\Inbox\…`), then the rest as given.
- */
+/** The accounts, with the one `folderPath` names first. */
 export function accountSearchOrder(accounts: readonly string[], folderPath: string | undefined): string[] {
     const path = (folderPath ?? '').toLowerCase();
     if (!path) return [...accounts];

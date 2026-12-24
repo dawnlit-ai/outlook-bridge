@@ -1,6 +1,4 @@
-// Writing an email as the bytes Gmail sends: its headers, its HTML with a
-// plain-text copy beside it, pictures inside the text, and attachments. Pure
-// functions, but for reading the files to attach.
+// Writing an email as the bytes Gmail sends.
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -12,7 +10,7 @@ export interface FilePart {
     fileName: string;
     mimeType: string;
     bytes: Buffer;
-    /** For a picture the HTML shows as `cid:…`: the id it goes by, with no brackets. */
+    /** What the HTML shows a picture by (`cid:…`), with no brackets. */
     contentId?: string;
 }
 
@@ -26,17 +24,17 @@ export interface OutgoingEmail {
     /** Pictures the HTML shows. */
     inline?: readonly FilePart[];
     attachments?: readonly FilePart[];
-    /** The Message-ID answered, and those before it, for a reply. */
+    /** For a reply: the Message-ID answered, and those before it. */
     inReplyTo?: string;
     references?: string;
 }
 
 const ASCII = /^[\x20-\x7e]*$/;
 
-/** One line, whatever the caller passed: a line break in a header would start another. */
+/** A line break in a header would start another. */
 const oneLine = (text: string): string => text.replace(/[\r\n\t\0]+/g, ' ').trim();
 
-/** Text as a header value: as it is when plain ASCII, otherwise in encoded words of at most 75 characters. */
+/** As it is when plain ASCII, otherwise in encoded words of at most 75 characters. */
 export function encodeHeader(value: string): string {
     const text = oneLine(value);
     if (ASCII.test(text) && !text.includes('=?')) return text;
@@ -53,7 +51,7 @@ export function encodeHeader(value: string): string {
     return words.map(word => `=?UTF-8?B?${Buffer.from(word).toString('base64')}?=`).join('\r\n ');
 }
 
-/** One recipient as a header writes it. Gmail has no address book to find a bare name in, so it needs an address. */
+/** Gmail has no address book to find a bare name in, so an address is needed. */
 export function encodeAddress(entry: string): string {
     const { name, address } = parseRecipient(oneLine(entry));
     if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+$/.test(address)) {
@@ -78,7 +76,6 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
     '.zip': 'application/zip',
 };
 
-/** A file on disk as an attachment. */
 export function fileToAttach(file: string): FilePart {
     return {
         fileName: path.basename(file),
@@ -115,7 +112,6 @@ function multipart(kind: 'alternative' | 'related' | 'mixed', parts: readonly st
         + parts.map(part => `--${boundary}\r\n${part}\r\n`).join('') + `--${boundary}--\r\n`;
 }
 
-/** The whole email. */
 export function composeMessage(email: OutgoingEmail): Buffer {
     const people = (name: string, list: readonly string[]): string[] =>
         list.length > 0 ? [`${name}: ${list.map(encodeAddress).join(',\r\n ')}`] : [];

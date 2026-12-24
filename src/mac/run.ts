@@ -1,7 +1,4 @@
-// Getting a generated AppleScript to osascript and its output back.
-//
-// The macOS counterpart of windows/run.ts: running a script, the escaping
-// rules, and the record framing every reader here shares.
+// Running a generated AppleScript: the macOS counterpart of windows/run.ts.
 import fs from 'fs';
 import { removeTempFile, type RunBudget, tempFile } from '../runtime';
 import { runScriptProcess } from '../shared/exec';
@@ -12,10 +9,9 @@ import type { ItemFailure } from '../types';
 const RUNNER = 'osascript' as const;
 
 /**
- * osascript's report of a script error: "<file>:<start>:<end>: execution error:
- * <message> (<number>)". Only the message is worth showing — these reach people
- * in per-item failure lists — and -2700 is the number AppleScript gives every
- * `error "…"` a script raises itself.
+ * osascript reports "<file>:<start>:<end>: execution error: <message> (<number>)", of
+ * which only the message is worth showing. -2700 is the number of any error a script
+ * raises itself.
  */
 function parseFailure(stderr: string): { message: string } {
     const message = stderr
@@ -26,16 +22,10 @@ function parseFailure(stderr: string): { message: string } {
 }
 
 /**
- * Run a script from a temp file (no argument-length or quoting limits) and
- * return what it printed, minus the newline osascript appends.
- *
- * `AS_HANDLERS` is prepended here rather than by each caller: a script missing
- * a handler fails to compile as a WHOLE, with an error pointing nowhere near the
- * omission, so it can't be left to each script to remember.
+ * Prepends `AS_HANDLERS`, as a script missing a handler fails to compile with an error
+ * that points nowhere near it.
  */
 export async function runOsaScript(source: string, budget: RunBudget): Promise<string> {
-    // The full text is what osascript compiles, so it is also what error offsets
-    // refer to and what errors carry.
     const script = AS_HANDLERS + source;
     const file = tempFile('osa', 'applescript');
     fs.writeFileSync(file, script, 'utf8');
@@ -54,11 +44,7 @@ export async function runOsaScript(source: string, budget: RunBudget): Promise<s
     }
 }
 
-/**
- * Escape text for the inside of an AppleScript double-quoted literal.
- * AppleScript strings never interpolate, so escaping the quote, the backslash
- * and line breaks is the whole job.
- */
+/** AppleScript strings never interpolate, so this is all there is to escape. */
 export function asEscape(text: string): string {
     return text
         .replace(/\\/g, '\\\\')
@@ -66,17 +52,15 @@ export function asEscape(text: string): string {
         .replace(/\r\n|\r|\n/g, '\\n');
 }
 
-/** Text as an AppleScript string literal. */
 export function asString(text: string): string {
     return `"${asEscape(text)}"`;
 }
 
-/** AppleScript's boolean literals. */
 export function asBool(value: boolean): string {
     return value ? 'true' : 'false';
 }
 
-/** A whole number for a script; anything else is refused before it becomes code. */
+/** Anything but a whole number is refused before it becomes code. */
 export function asInt(value: number): string {
     if (!Number.isSafeInteger(value)) {
         throw new OutlookError('INVALID_REQUEST', `Expected a whole number, got ${String(value)}.`);
@@ -84,31 +68,26 @@ export function asInt(value: number): string {
     return String(value);
 }
 
-/** Message ids (already validated as integers) as an AppleScript list literal. */
 export function asIdList(ids: readonly string[]): string {
     return `{${ids.map(id => asInt(Number(id))).join(', ')}}`;
 }
 
 // ── Record framing ───────────────────────────────────────────────────────
 //
-// Control characters separate fields, records and list items: subjects and
-// bodies contain tabs, newlines and commas, but never these — and every emitted
-// field passes through the `sanitize` handler, which makes the framing safe
-// rather than merely unlikely to break.
+// Subjects and bodies hold tabs, newlines and commas, so control characters separate the
+// fields, and every value passes through `sanitize`, which takes those out.
 export const FIELD_SEP = '\x1f';
 export const RECORD_SEP = '\x1e';
 export const LIST_SEP = '\x1d';
 
-/** The same three, as AppleScript expressions. Only the list one is written outside this module. */
+/** The same, as AppleScript expressions. */
 const AS_FIELD_SEP = '(character id 31)';
 const AS_RECORD_SEP = '(character id 30)';
 export const AS_LIST_SEP = '(character id 29)';
 
 /**
- * One record: the AppleScript expressions in `fields`, separated and terminated
- * so `splitRecords`/`splitFields` can take them apart again. A field holding a
- * LIST must be built with `my sanitizeList(...)`, which cleans the elements —
- * `sanitize` deliberately leaves the list separator alone.
+ * One record. A field holding a LIST must be built with `my sanitizeList(...)`, as
+ * `sanitize` leaves the list separator alone.
  */
 export function asRow(fields: readonly string[]): string {
     return fields
@@ -116,13 +95,7 @@ export function asRow(fields: readonly string[]): string {
         .join(` & ${AS_FIELD_SEP} & `) + ` & ${AS_RECORD_SEP}`;
 }
 
-/**
- * The handlers every script relies on, called with `my` from inside a `tell`.
- *
- * `isoDate` produces the zero-padded 'yyyy-MM-dd HH:mm' both platforms return;
- * `sanitize` strips the framing characters; `joinList` and `replaceText` are the
- * text-item-delimiter dance nobody should write twice.
- */
+/** The handlers every script relies on, called with `my` from inside a `tell`. */
 export const AS_HANDLERS = `
 on pad2(n)
     set s to (n as integer) as string
@@ -153,8 +126,7 @@ on replaceText(t, findWhat, replaceWith)
     return out
 end replaceText
 
--- Strips the FIELD and RECORD separators only. The LIST separator is left
--- alone on purpose: a field may legitimately BE a list.
+-- Leaves the LIST separator alone, as a field may BE a list.
 on sanitize(v)
     if v is missing value then return ""
     set t to v as string
@@ -165,8 +137,7 @@ on sanitize(v)
     return t
 end sanitize
 
--- A list field: each element loses all three separators, then they are joined
--- with the LIST separator that splitList() takes them apart on.
+-- A list field, for splitList().
 on sanitizeList(lst)
     set cleaned to {}
     repeat with item_ in lst
@@ -178,10 +149,8 @@ on sanitizeList(lst)
     return my joinList(cleaned, (character id 29))
 end sanitizeList
 
--- A list whose positions matter, like an email's attachments: every element is
--- FOLLOWED by the LIST separator, so an empty element keeps its place and an
--- empty list stays distinct from a list of one empty name. splitPositionalList()
--- takes it apart.
+-- A list whose positions matter, for splitPositionalList(): every element is FOLLOWED
+-- by the separator, so an empty one keeps its place.
 on sanitizePositionalList(lst)
     if (count of lst) is 0 then return ""
     return my sanitizeList(lst) & (character id 29)
@@ -191,10 +160,7 @@ on insertAboveQuoted(c, ins)
     if c is missing value then return ins
     set c to c as string
     if (length of c) is 0 then return ins
-    -- A reply's own empty paragraph sits inside WordSection1; inserting straight
-    -- after that tag puts the new text where the cursor would be. Anything else
-    -- falls back to just inside <body>. ('at' is a reserved parameter name, so
-    -- the cut point can't be called that.)
+    -- See WORD_SECTION_ANCHOR. ('at' is reserved, so the cut point can't be called that.)
     set cutPoint to my tagEnd(c, "${WORD_SECTION_ANCHOR}")
     if cutPoint is 0 then set cutPoint to my tagEnd(c, "<body")
     if cutPoint is 0 then return ins & c
@@ -202,8 +168,7 @@ on insertAboveQuoted(c, ins)
     return (text 1 thru cutPoint of c) & ins & (text (cutPoint + 1) thru -1 of c)
 end insertAboveQuoted
 
--- 'rest' is an AppleScript term, so the remainder can't be called that:
--- assigning to it compiles and then fails at run time.
+-- 'rest' is an AppleScript term: assigning to it compiles, then fails at run time.
 on tagEnd(c, marker)
     set ix to offset of marker in c
     if ix is 0 then return 0
@@ -215,64 +180,52 @@ on tagEnd(c, marker)
 end tagEnd
 `;
 
-/** A script's output as records, without the trailing empty one. */
 export function splitRecords(raw: string): string[] {
     return raw.split(RECORD_SEP).filter(record => record.trim() !== '');
 }
 
-/** One record's fields. */
 export function splitFields(record: string): string[] {
     return record.split(FIELD_SEP);
 }
 
 /**
- * A field that carries a list. Empty elements are dropped, so where an index
- * into the list must match Outlook's, the field is written with
- * `sanitizePositionalList` and read with `splitPositionalList` instead.
+ * Drops empty elements. Where positions matter, use `sanitizePositionalList` and
+ * `splitPositionalList`.
  */
 export function splitList(value: string | undefined): string[] {
     return (value || '').split(LIST_SEP).filter(Boolean);
 }
 
-/**
- * A field written by `sanitizePositionalList`: every element at its position,
- * empty ones included, so index N here is item N+1 of the AppleScript list.
- */
+/** Keeps empty elements, so that index N here is item N+1 of the AppleScript list. */
 export function splitPositionalList(value: string | undefined): string[] {
     return value ? value.split(LIST_SEP).slice(0, -1) : [];
 }
 
-/** A field by position; a missing field reads as ''. */
 export function field(fields: readonly string[], index: number): string {
     return fields[index] ?? '';
 }
 
-/** The fields of a script's first record — the summary a mutation returns ahead of any per-item rows. */
+/** The first record: the summary a mutation returns ahead of any per-item rows. */
 export function summaryFields(raw: string): string[] {
     return splitFields(splitRecords(raw)[0] ?? '');
 }
 
-/** A numeric field, `fallback` when absent or unparsable. */
 export function intField(fields: readonly string[], index: number, fallback = 0): number {
     const parsed = Number.parseInt(field(fields, index), 10);
     return Number.isNaN(parsed) ? fallback : parsed;
 }
 
-/** A boolean field; AppleScript renders booleans as the bare words true/false. */
 export function boolField(fields: readonly string[], index: number): boolean {
     return field(fields, index).trim() === 'true';
 }
 
 // ── Batches ──────────────────────────────────────────────────────────────
 //
-// A script acting on a list of ids returns one summary record, then one record
-// per id that failed. The failure row and its decoder sit together so the two
-// can't come to disagree about the field order.
+// A script acting on a list of ids returns a summary record, then one per id that failed.
 
-/** The record a batch script appends, inside `on error errText`, for the id `theId` it failed on. */
+/** For the `on error errText` of a loop over `theId`, with the subject in `subj`. */
 export const ITEM_FAILURE_ROW = asRow(['(theId as string)', 'subj', 'errText']);
 
-/** A batch script's output: the summary record's fields, and the items that failed. */
 export function splitBatch(raw: string): { summary: string[]; failed: ItemFailure[] } {
     const [summary = '', ...failures] = splitRecords(raw);
     return {

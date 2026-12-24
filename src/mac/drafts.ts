@@ -1,14 +1,3 @@
-// Drafts: which ones belong to an account, and listing, sending or deleting them.
-//
-// Where Windows scans two Drafts folders and proves each item's sending
-// account, macOS resolves the one Drafts folder belonging to the account —
-// through the account object, or by the folder's own id for a mailbox the
-// dictionary won't name (see profile.ts) — so a draft found there belongs to
-// the account by construction.
-//
-// What the folder can't vouch for is an item's own binding, which is why the
-// guards compare against the requested address as a literal rather than asking
-// `targetAcct`: there may be no account object to ask.
 import {
     asIdList,
     asRow,
@@ -34,7 +23,6 @@ import {
 import type { EntryIdsRequest, ListDraftsRequest, RawDraft } from '../backend';
 import type { DeleteDraftsResult, ItemFailure, SendDraftsResult } from '../types';
 
-/** The account's drafts, newest first. */
 export async function listDrafts(request: ListDraftsRequest): Promise<RawDraft[]> {
     const acct = await resolveMacAccount(request.account);
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
@@ -100,10 +88,9 @@ end tell`, 'standard');
 }
 
 /**
- * Set `boundElsewhere` to whether `theMsg`, a message in the account's Drafts
- * folder, is set to send from some OTHER account. An unbound draft there is the
- * account's own. Listing and the per-id guard both apply this one rule, as
- * Windows' Test-DraftMatches is applied to both.
+ * Binds `boundElsewhere`: whether `theMsg`, found in the account's Drafts folder, is set
+ * to send from another account. Compared with the address itself, as there may be no
+ * account object to ask (see profile.ts).
  */
 function boundElsewhereSnippet(emailAccount: string, indent: string): string {
     return `${indent}set boundTo to ""
@@ -113,11 +100,7 @@ ${indent}end try
 ${indent}set boundElsewhere to (boundTo is not "" and boundTo is not ${asString(emailAccount)})`;
 }
 
-/**
- * The AppleScript that proves `theMsg` is one of this account's drafts before
- * `verb` happens to it: it sits in the account's Drafts folder, and it is bound
- * to this account or to none.
- */
+/** Fails unless `theMsg` is one of this account's drafts, before `verb` happens to it. */
 function ownDraftGuard(emailAccount: string, verb: 'send' | 'delete'): string {
     return `            set inFolder to ""
             try
@@ -128,7 +111,7 @@ ${boundElsewhereSnippet(emailAccount, '            ')}
             if boundElsewhere then error "draft is not bound to this account - refusing to ${verb}"`;
 }
 
-/** Run `verb` over named drafts of the account, each proved to be its own first. */
+/** Run `verb` over the named drafts, each proved to be the account's own first. */
 async function actOnDrafts(
     request: EntryIdsRequest,
     verb: 'send' | 'delete',
@@ -164,16 +147,12 @@ end tell`, 'scan');
     return { done: intField(summary, 0), failed: [...invalid, ...failed] };
 }
 
-/** Send the named drafts. */
 export async function sendDrafts(request: EntryIdsRequest): Promise<SendDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'send');
     return { sent: done, failed };
 }
 
-/**
- * Delete the named drafts. `delete` files an item in Deleted Items, so a
- * mistaken call stays recoverable.
- */
+/** `delete` files a draft in Deleted Items, so a mistake stays recoverable. */
 export async function deleteDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'delete');
     return { deleted: done, failed };

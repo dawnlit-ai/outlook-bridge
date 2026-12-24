@@ -1,4 +1,3 @@
-// Deleting mail.
 import { asBool, asIdList, asRow, field, runOsaScript, splitFields, splitList, splitRecords } from './run';
 import {
     accountLookupSnippet,
@@ -14,11 +13,8 @@ import type { DeleteEmailsRequest } from '../backend';
 import type { DeletedEmail, DeleteEmailsResult } from '../types';
 
 /**
- * Delete mail by message id from anywhere in the account, into Deleted Items.
- * A message id resolves against the whole application, so one that leads outside
- * this account is refused. `dryRun` reports without deleting, and every email
- * deleted is reported with the subject and folder of the item that actually
- * resolved.
+ * A message id resolves against the whole application, so one that leads outside this
+ * account is refused.
  */
 export async function deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const { valid, invalid: failed } = partitionMessageIds(request.entryIds);
@@ -67,7 +63,6 @@ end reverseList`, 'scan');
             const parts = splitFields(record);
             const segments = splitList(field(parts, 2));
             const email = { entryId: field(parts, 0), subject: field(parts, 1).trim() };
-            // Anything but a plain 'ok' is a failure.
             if (field(parts, 3) !== 'ok') failed.push({ ...email, error: field(parts, 4) });
             else emails.push({
                 ...email,

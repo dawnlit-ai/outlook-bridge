@@ -1,4 +1,3 @@
-// Reading a Gmail mailbox: one folder, one email, or the whole Inbox tree.
 import { hasCode, OutlookError } from '../errors';
 import { FolderId, isOutgoingRoot, subjectGlobSource } from '../mail';
 import type { RunBudget } from '../runtime';
@@ -32,8 +31,8 @@ export async function openSession(access: GmailAccess, account: string, budget: 
 export const MESSAGE_ID = /^[0-9a-f]{14,16}$/i;
 
 /**
- * An email in full, and the session that reached it. A row's `storeId` is its
- * mailbox's address; for an id on its own, each signed-in mailbox is asked.
+ * An email in full, and the session that reached it. For an id with no `storeId`, each
+ * signed-in mailbox is asked.
  */
 export async function fetchEmail(
     access: GmailAccess,
@@ -65,9 +64,8 @@ export function getFull(session: GmailSession, id: string): Promise<GmailMessage
 }
 
 /**
- * What was last read of each email, by mailbox and id. What an email says never changes
- * under its id, so what is known of one isn't asked for again. Never used to find an
- * email by its id alone: one that has been deleted is still here.
+ * What was last read of each email, which never changes under its id. Only for an id just
+ * listed, as one that has been deleted is still here.
  */
 class AlreadyRead<T> {
     private readonly emails = new Map<string, T>();
@@ -80,7 +78,7 @@ class AlreadyRead<T> {
         return this.emails.get(this.key(session, id));
     }
 
-    /** What is known of an email, or else what `read` finds, known from then on. */
+    /** What is known of an email, or else what `read` finds. */
     async getOr(session: GmailSession, id: string, read: () => Promise<T>): Promise<T> {
         const key = this.key(session, id);
         const known = this.emails.get(key) ?? await read();
@@ -95,7 +93,7 @@ class AlreadyRead<T> {
     }
 }
 
-/** An email as listings give it. Of its HTML, only the text made from it is kept: a fraction of the size. */
+/** An email as listings give it. Only the text made from its HTML is kept, a fraction of the size. */
 interface WholeEmail {
     subject: string;
     from: { senderName: string; senderEmail: string };
@@ -107,13 +105,12 @@ interface WholeEmail {
     body: string;
 }
 
-/** So a folder looked at again and again, as one being watched is, costs only its list. */
+/** So looking at a folder again costs only its list. */
 const wholeEmails = new AlreadyRead<WholeEmail>(2_000);
 
-/** So a search made again reads only the subjects it hasn't had, as does one that ran out of time. */
+/** So a search made again, even one that ran out of time, reads only the subjects it hasn't had. */
 const subjects = new AlreadyRead<string>(50_000);
 
-/** An email just listed, in full. */
 function readWhole(session: GmailSession, id: string): Promise<WholeEmail> {
     return wholeEmails.getOr(session, id, async () => {
         const message = await getFull(session, id);
@@ -129,7 +126,7 @@ function readWhole(session: GmailSession, id: string): Promise<WholeEmail> {
     });
 }
 
-/** The subject of an email just listed, at a third of the cost of all of it. */
+/** A third of the cost of the whole email. */
 async function readSubject(session: GmailSession, id: string): Promise<string> {
     return wholeEmails.get(session, id)?.subject ?? subjects.getOr(session, id, async () => {
         const { payload } = await session.get<GmailMessage>(
@@ -177,7 +174,6 @@ export async function fetchAll<T, M>(
 
 // ── Operations ───────────────────────────────────────────────────────────
 
-/** The folders under the Inbox, or from the top of the mailbox, depth-first. */
 export async function listFolders(access: GmailAccess, request: ListFoldersRequest): Promise<MailFolder[]> {
     const session = await openSession(access, request.account, 'standard');
     const top = await readFolders(session);
@@ -202,7 +198,6 @@ export async function listFolders(access: GmailAccess, request: ListFoldersReque
     });
 }
 
-/** Recent mail from the Inbox root or one folder, newest first. */
 export async function listEmails(access: GmailAccess, request: ListEmailsRequest): Promise<RawEmail[]> {
     const session = await openSession(access, request.account, 'standard');
     const folder = findFolder(await readFolders(session), request.folder, request.folderLabel);
@@ -224,19 +219,15 @@ export async function listEmails(access: GmailAccess, request: ListEmailsRequest
 }
 
 /**
- * Walk every folder under the Inbox for the mail matching the request.
- *
- * Gmail's own search could narrow this to fewer emails, but it matches whole
- * words where `*alert*` matches part of one, and has its own idea of what counts
- * as an attachment. It would leave mail out without saying so, so it's asked only
- * for the date, and every other test is made here.
+ * Gmail's own search matches whole words, where `*alert*` matches part of one, and would
+ * leave mail out without saying so. So it is asked only for the date, and every other
+ * test is made here.
  */
 export async function searchInbox(access: GmailAccess, request: SearchRequest): Promise<RawEmail[]> {
     const session = await openSession(access, request.account, 'scan');
     const cutoff = Date.now() - request.daysBack * DAY_MS;
 
-    // A named folder brings only itself, so the walk passes through the folders
-    // above it without reading them.
+    // A named folder doesn't bring those above or below it.
     const folders: GmailFolder[] = [];
     const walk = (folder: GmailFolder): void => {
         if (request.includeFolders.length === 0 || isNamed(folder, request.includeFolders)) folders.push(folder);
@@ -275,13 +266,12 @@ export async function searchInbox(access: GmailAccess, request: SearchRequest): 
     return matches;
 }
 
-/** One email read whole, by id. */
 export async function readEmail(access: GmailAccess, email: EmailRef): Promise<RawEmail> {
     const { session, message } = await fetchEmail(access, email, 'quick');
     return {
         entryId: message.id,
         storeId: session.account,
-        // Mail in no folder is only in All Mail, which is none of Outlook's.
+        // '' for mail that is only in All Mail.
         folderPath: folderOf(await readFolders(session), message.labelIds ?? [])?.path ?? '',
         subject: header(message.payload, 'subject'),
         ...senderOf(message),

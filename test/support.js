@@ -44,8 +44,8 @@ const BACKEND_DEFAULTS = {
 };
 
 /**
- * A backend that records every request it receives. `overrides` replaces any
- * method's answer; `calls` lists `{ name, args }` in order.
+ * Records every request it receives in `calls`, as `{ name, args }`. `overrides` replaces
+ * any method's answer.
  */
 function fakeBackend(overrides = {}) {
     const calls = [];
@@ -60,10 +60,9 @@ function fakeBackend(overrides = {}) {
 }
 
 /**
- * Run `operation` with a module's runner functions replaced, returning every
- * script body the operation handed them and the error it ended with, if any.
- * `responses` are returned in order, so a multi-pass operation can be driven
- * into its later passes.
+ * Runs `operation` with a module's runner functions replaced, returning every script they
+ * were handed and the error it ended with, if any. `responses` are given in order, so
+ * that later passes can be reached.
  */
 async function captureScripts(runModule, runnerNames, operation, responses = []) {
     const captured = [];

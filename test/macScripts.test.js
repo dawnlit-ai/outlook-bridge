@@ -1,11 +1,6 @@
-// Every complete AppleScript the macOS backend generates, compiled.
-//
-// A single bad dictionary term fails the WHOLE script at compile time rather
-// than at the offending line, so a live error never names its cause — and the
-// automation itself can only run against a real mailbox. So the runner is
-// stubbed, every operation is driven through the public operations, and each
-// captured script goes through osacompile, which resolves terminology against
-// the installed Outlook without opening a session or touching a message.
+// Every AppleScript the macOS backend generates, compiled. One bad dictionary term fails
+// the WHOLE script, so each is captured from its operation and goes through osacompile,
+// which checks its terms against the installed Outlook without touching a mailbox.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -30,8 +25,7 @@ function row(...fields) {
     return fields.join(FS) + RS;
 }
 
-/** Compile (never run) a script, returning osacompile's complaint or ''. The
- *  shared handlers are prepended because the runner prepends them. */
+/** Compile (never run) a script with the runner's handlers, returning osacompile's complaint or ''. */
 function compileError(body) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-osa-'));
     const input = path.join(dir, 'generated.applescript');
@@ -48,10 +42,7 @@ function compileError(body) {
 
 const outlook = createOperations(macBackend);
 
-/**
- * Every operation, with the canned runner output that walks it through all of
- * its passes. Ids are the small integers Outlook for Mac uses.
- */
+/** Every operation, with the canned output that walks it through all of its passes. */
 const CASES = {
     getAccounts: {run: () => outlook.getAccounts()},
     sendEmail: {
@@ -112,8 +103,7 @@ const CASES = {
     deleteEmails: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'])},
     deleteEmailsDryRun: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'], {dryRun: true})},
     saveEmailAttachments: {
-        // A destDir of its own: with the runner stubbed nothing is saved, and
-        // the private directory a call makes by default would be left behind.
+        // Nothing is saved here, so the private directory made by default would be left behind.
         run: () => outlook.saveEmailAttachments({entryId: '1263'}, ['invoice.pdf'], {destDir: tempDir()}),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', 'invoice.pdf' + LS)],
     },
@@ -176,12 +166,10 @@ test('the two-pass readers really do reach their second pass', async () => {
 });
 
 // ── Guards for the failures compiling cannot catch ───────────────────────
-// Both shipped once, and neither is a compile error: the script builds, then
-// fails only against a live Outlook. They need no Outlook to check, since the
-// scripts are captured rather than run.
+//
+// Each of these builds, then fails only against a live Outlook.
 
-/** AppleScript terms that can't be variable names. Assigning to one compiles,
- *  then fails at run time with a message naming the value, not the variable. */
+/** Terms that can't be variable names: assigning to one compiles, then fails at run time. */
 const RESERVED_WORDS = new Set([
     'at', 'rest', 'end', 'count', 'length', 'text', 'item', 'id', 'name', 'contents',
     'result', 'first', 'last', 'front', 'back', 'middle', 'every', 'some', 'it', 'me',

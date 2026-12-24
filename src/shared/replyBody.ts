@@ -1,15 +1,10 @@
-// Everything a reply needs before it touches Outlook: resolving a named
-// template, keeping its section, filling placeholders and a named signature,
-// and reducing the result to HTML that can be inserted into another document.
-// A new email written from a template goes the same way but keeps the whole
-// document; one written as HTML uses only the signature half. String work plus
-// three reads each platform already provides, so it is done once here for both.
+// Composing a body before it touches Outlook: a saved template, its section, the
+// placeholders and a signature.
 import { composeTemplateBody, findTokens, replaceToken } from '../templateBody';
 import { OutlookError } from '../errors';
 import type { ReadTemplatesRequest } from '../backend';
 import type { TemplateFolderResult } from '../types';
 
-/** The reads a template- or signature-backed reply needs. */
 export interface ReplyBodyDeps {
     readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult>;
 
@@ -18,7 +13,7 @@ export interface ReplyBodyDeps {
     listSignatures(): Promise<string[]>;
 }
 
-/** A reply's or a new email's content, as the caller described it — already validated. */
+/** A reply's or a new email's content, already checked. */
 export interface ReplyContent {
     readonly account: string;
     readonly htmlBody?: string;
@@ -30,14 +25,9 @@ export interface ReplyContent {
 }
 
 /**
- * The content of an HTML document's `<body>`, or the input when it isn't a
- * whole document. Signature files, saved templates and an email being quoted are
- * all whole documents, and none may nest its `<html>`/`<body>` inside another
- * email's.
- *
- * It runs from the first `<body>` to the last `</body>`, each looked for on its own:
- * one pattern for the pair would read a quoted email, which can be anyone's, all over
- * again at every `<body>` with no end.
+ * What is inside an HTML document's `<body>`, or the input when it has none, so that no
+ * email gets a whole document nested in it. The two ends are looked for apart: one
+ * pattern for both would reread a hostile email at every `<body>` that never ends.
  */
 export function innerBodyHtml(html: string): string {
     const opened = html.search(/<body/i);
@@ -48,12 +38,8 @@ export function innerBodyHtml(html: string): string {
 }
 
 /**
- * A saved template's HTML, found by subject.
- *
- * The read is filtered by subject in the platform script: unfiltered, EVERY
- * template's full body would cross the interpreter's stdout on every reply, and
- * a folder of Word-sized templates overruns the output limit on a call that
- * only ever needed one of them.
+ * Filtered by subject in the platform's script: every template's full body would
+ * otherwise cross stdout, and a folder of Word-sized ones overruns the output limit.
  */
 async function resolveTemplateHtml(
     deps: ReplyBodyDeps,
@@ -69,8 +55,7 @@ async function resolveTemplateHtml(
     const wanted = subject.trim().toLowerCase();
     const match = result.templates.find(t => t.subject.trim().toLowerCase() === wanted);
     if (!match) {
-        // The read above was filtered, so it can't name the alternatives. A
-        // second read without bodies can, cheaply.
+        // That read was filtered, so the alternatives take another, without bodies.
         const all = await deps.readTemplateEmails({ account, folder, limit: 200, includeBody: false });
         const names = all.templates.map(t => t.subject).filter(Boolean).join(', ') || '(none)';
         throw new OutlookError('NOT_FOUND', `Template '${subject}' not found in '${folder}'. Templates there: ${names}.`, { kind: 'template' });
@@ -81,10 +66,8 @@ async function resolveTemplateHtml(
     return match.htmlBody;
 }
 
-/** Where a template asks for the signature. */
 const SIGNATURE_TOKEN = '{{SIGNATURE}}';
 
-/** A named signature's HTML, ready to insert into a body; NOT_FOUND naming the ones there are. */
 export async function resolveSignatureHtml(
     deps: Pick<ReplyBodyDeps, 'readSignatureHtml' | 'listSignatures'>,
     name: string,
@@ -97,17 +80,11 @@ export async function resolveSignatureHtml(
     return innerBodyHtml(signatureHtml);
 }
 
-/** Whether a body says where its signature goes. */
 function asksForSignature(html: string): boolean {
     return findTokens(html, [SIGNATURE_TOKEN]).length > 0;
 }
 
-/**
- * Sign a body: in its `{{SIGNATURE}}` placeholder when it has one, otherwise at
- * the end, where Outlook itself would put a signature. In a whole document the
- * end is just inside `</body>`, since anything after `</html>` is outside the
- * email.
- */
+/** Sign a body: in its `{{SIGNATURE}}`, or else at the end, inside `</body>` if there is one. */
 export function placeSignature(html: string, signature: string): string {
     if (asksForSignature(html)) return replaceToken(html, SIGNATURE_TOKEN, signature);
     const block = `<br>${signature}`;
@@ -116,14 +93,9 @@ export function placeSignature(html: string, signature: string): string {
 }
 
 /**
- * A body composed: template resolved, section kept, placeholders and signature
- * filled. A new email keeps the document it came in, `<head>` styles and all;
- * a reply gets only the content of its `<body>`, for inserting into another
- * document.
- *
- * A body taken from a template is always put through composition, even with
- * nothing to fill, so a stray [[SECTION]] marker is caught here rather than
- * mailed out.
+ * A new email keeps its whole document, `<head>` styles included; a reply gets only what
+ * is inside `<body>`. A template always goes through composition, even with nothing to
+ * fill, so that a stray [[SECTION]] marker is caught rather than mailed.
  */
 async function composeBody(content: ReplyContent, deps: ReplyBodyDeps, kind: 'reply' | 'email'): Promise<string> {
     let html = content.htmlBody;
@@ -133,17 +105,14 @@ async function composeBody(content: ReplyContent, deps: ReplyBodyDeps, kind: 're
         fromTemplate = true;
     }
     if (!html || html.trim() === '') {
-        // A new email is only composed when it has a template, section or
-        // placeholders, so one that gets here has the last two and nothing to
-        // fill them in.
+        // A new email gets here only with a section or placeholders, and no body to use them in.
         throw new OutlookError('INVALID_REQUEST', kind === 'reply'
             ? 'A reply needs either htmlBody or templateSubject.'
             : 'An email with templateSection or templatePlaceholders needs either htmlBody or templateSubject.');
     }
 
-    // A signature with a placeholder to go in is filled with the others, so
-    // one that sat in a dropped section goes with it. Without one it is added
-    // below the new text once everything else is composed.
+    // In its placeholder, the signature is filled with the others, so that one in a
+    // dropped section goes with it.
     let placeholders = content.templatePlaceholders;
     const signature = content.signatureName ? await resolveSignatureHtml(deps, content.signatureName) : '';
     const signatureInPlace = signature !== '' && asksForSignature(html);
@@ -161,25 +130,19 @@ async function composeBody(content: ReplyContent, deps: ReplyBodyDeps, kind: 're
     return signature !== '' && !signatureInPlace ? placeSignature(body, signature) : body;
 }
 
-/** The HTML to insert above the quoted original, its document wrapper removed. */
+/** To go above the quoted original, so without its document wrapper. */
 export function composeReplyHtml(content: ReplyContent, deps: ReplyBodyDeps): Promise<string> {
     return composeBody(content, deps, 'reply');
 }
 
-/**
- * A new email's whole HTML, from a template or a body with sections or
- * placeholders to fill. Unlike a reply's, the document is kept: no other
- * email's wraps it, and a saved template's styles live in its `<head>`.
- */
+/** A new email's whole document. */
 export function composeEmailHtml(content: ReplyContent, deps: ReplyBodyDeps): Promise<string> {
     return composeBody(content, deps, 'email');
 }
 
 /**
- * Where the new text goes in an Outlook-built reply: straight after the opening
- * of `WordSection1`, the div holding the empty paragraph where a person's cursor
- * would be. A reply Outlook didn't build that way falls back to just inside
- * `<body>`. The insertion itself happens in each platform's own language, since
- * the reply HTML never leaves Outlook; this anchor is the part both must agree on.
+ * Where new text goes in a reply Outlook built: just after `WordSection1` opens, where a
+ * person's cursor would be, or else just inside `<body>`. Each platform inserts in its
+ * own language, and both have to use this place.
  */
 export const WORD_SECTION_ANCHOR = 'WordSection1>';

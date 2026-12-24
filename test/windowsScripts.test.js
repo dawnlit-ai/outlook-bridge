@@ -1,16 +1,7 @@
-// Every complete PowerShell script the Windows backend generates, parsed.
-//
-// The counterpart of the macOS compile tests. The runner is stubbed, every
-// operation is driven through the public operations with arguments carrying a
-// hostile probe — quotes of every kind, a `$(...)` subexpression, a backtick —
-// and PowerShell's own parser reads each captured script. Parsing needs no
-// Outlook and runs nothing, so this runs on any Windows machine, CI included.
-//
-// Two things are checked. The script must parse: a syntax error otherwise only
-// surfaces as a failed run against a live mailbox. And no double-quoted
-// (expandable) string may contain caller text, since PowerShell evaluates
-// `$(...)` inside one — every caller value has to sit in a single-quoted literal,
-// and the probe has to come back out of one byte for byte.
+// Every PowerShell script the Windows backend generates, read by PowerShell's own parser,
+// which needs no Outlook and runs nothing. Each operation is given a hostile probe: the
+// script must parse, and may hold caller text only in single-quoted literals, since
+// PowerShell evaluates `$(...)` in a double-quoted one.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -87,8 +78,8 @@ function probeCases() {
 }
 
 /**
- * Parse every script in one PowerShell process, reporting each one's parse
- * errors, its expandable strings, and its single-quoted string values.
+ * Parse every script in one PowerShell process, for its errors, its expandable strings
+ * and the values of its single-quoted ones.
  */
 function parseScripts(scripts) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-ps-parse-'));
@@ -160,8 +151,7 @@ test('the probe round-trips through psString exactly', {skip}, () => {
     assert.deepEqual(result.literals, [PROBE]);
 });
 
-// What follows reads the captured scripts and decodes canned output, so it
-// needs no PowerShell and runs everywhere.
+// Nothing below needs PowerShell, so it runs everywhere.
 
 test('a filed draft reports the EntryID Save() gave it; a sent or shown email reports none', async () => {
     const outlook = createOperations(windowsBackend);

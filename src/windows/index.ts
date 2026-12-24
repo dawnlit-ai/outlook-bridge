@@ -1,9 +1,4 @@
 // The Windows backend: Outlook driven through PowerShell and its COM object model.
-//
-// Split by feature, since every operation is "generate a script, run it, read
-// its output" and the interesting part of each is the script, which reads best
-// beside the rules it encodes. `run.ts` owns running and escaping; `scripts.ts`
-// holds the fragments several features emit.
 import { getAccounts } from './accounts';
 import { replyToEmail, sendEmail } from './send';
 import { listEmails, openEmail, readEmail, readSelectedEmail, searchInbox } from './read';

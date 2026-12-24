@@ -1,5 +1,4 @@
-// What the Gmail backend changes in a mailbox, over a small Gmail in memory: nothing
-// here reaches Google or needs a sign-in.
+// What the Gmail backend changes in a mailbox, over one in memory: nothing here reaches Google.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

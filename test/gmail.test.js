@@ -1,6 +1,4 @@
-// The Gmail backend, over a small Gmail of its own: `fetch` is replaced by one that
-// answers from a mailbox in memory, so nothing here reaches Google or needs a
-// sign-in.
+// The Gmail backend over a mailbox in memory: `fetch` is replaced, so nothing reaches Google.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -41,8 +39,8 @@ function mail({
 }
 
 /**
- * Put a mailbox behind `fetch` for one test. `answer` may take a request over, by
- * returning a Response for it. Returns every request made.
+ * Puts a mailbox behind `fetch` for one test, and returns every request made. `answer`
+ * may take one over, by returning a Response for it.
  */
 function fakeGmail(t, {messages = [], labels = [], answer} = {}) {
     const requests = [];
@@ -552,8 +550,8 @@ test('a request waits only until there is room for it, whatever those before it 
 });
 
 /**
- * What `call` comes to on a clock of its own, which moves on once every request that
- * can be answered has been. `requests` is the list fakeGmail gave.
+ * What `call` comes to on a clock that moves on once every request that can be answered
+ * has been. `requests` is the list fakeGmail gave.
  */
 async function onFastClock(t, requests, call) {
     let settled = false;

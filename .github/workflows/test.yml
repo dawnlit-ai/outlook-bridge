@@ -10,10 +10,8 @@ permissions:
 
 jobs:
   test:
-    # Windows runs the PowerShell parse and injection checks on every generated
-    # script; macOS and Linux run everything that needs no interpreter. (The
-    # AppleScript compile checks need Outlook installed, so they skip in CI.)
-    # Each runs on Node 24, the oldest that engines allows, and on Node 26.
+    # The PowerShell checks run only on Windows, and the AppleScript compile checks not at
+    # all, as they need Outlook. Node 24 is the oldest that engines allows.
     strategy:
       fail-fast: false
       matrix:

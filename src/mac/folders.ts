@@ -1,4 +1,3 @@
-// Listing the folders under an Inbox, and filing mail into one.
 import {
     AS_LIST_SEP,
     asIdList,
@@ -34,11 +33,8 @@ import { FOLDER_DEPTH, type ListFoldersRequest, type MoveRequest } from '../back
 import type { MailFolder, MoveEmailsResult } from '../types';
 
 /**
- * The folders under an account's Inbox, or from the top of its mailbox (its
- * `root folder`, whose `mail folders` are mail folders alone), with their
- * message counts. Path segments travel joined by the LIST separator and are
- * assembled into a folder path in TypeScript, rather than pushed through two
- * layers of backslash escaping.
+ * Path segments come back joined by the LIST separator and are made into a path here,
+ * rather than pushed through two layers of backslash escaping.
  */
 export async function listFolders(request: ListFoldersRequest): Promise<MailFolder[]> {
     const top = request.from === 'mailbox';
@@ -87,7 +83,7 @@ return my walkFolders(inb, 1, ${asInt(FOLDER_DEPTH)}, "")`, 'standard');
     });
 }
 
-/** Why the Move dialog can't be reached, for each of the two refusals macOS gives. Plain ASCII: they travel in script literals. */
+/** What to say for each of macOS's two refusals. Plain ASCII, as they travel in script literals. */
 export const MOVE_DIALOG_REFUSALS = {
     accessibility: "Outlook ignored the scripted move, and filing the email through Outlook's Move menu instead needs "
         + 'Accessibility access: allow the app this runs in (or the terminal or editor it was started from) in '
@@ -97,23 +93,18 @@ export const MOVE_DIALOG_REFUSALS = {
 } as const;
 
 /**
- * File one email through Outlook's own Message > Move > Choose Folder... dialog,
- * as a person would — for a mailbox where the scripted `move` silently does
- * nothing, as one with no account object does (see profile.ts). Outlook comes
- * to the front while it works, and whatever was in front before is put back.
+ * Files one email through Outlook's own Message > Move > Choose Folder... dialog, for a
+ * mailbox where the scripted `move` silently does nothing, as one with no account object
+ * does (see profile.ts). Outlook comes to the front while it works, and the email is
+ * marked read.
  *
- * The email is opened in its own window, recognised by its title, which starts
- * with the subject and ends "• <address>" (the window publishes no message to
- * check by). The dialog's search matches folder names only, and lists each match
- * as "<name>, <mailbox>/<path to it>", such as "Processed, me@example.com" for a
- * folder beside the Inbox or "CFL, me@example.com/Inbox" for one in it. Nothing
- * tells which row is selected, so Move is pressed only when the search leaves
- * one row and it is `scopeLabel`; otherwise the dialog is cancelled and the
- * rows it showed are named. Opening the email marks it read.
- *
- * Filed is what the scripted move's check calls filed — the destination grew —
- * or the message now sitting in the destination, since a move through the
- * dialog keeps its id.
+ * - The email's window is known by its title, which starts with the subject and ends
+ *   `• <address>`.
+ * - The dialog lists each match as `<name>, <mailbox>/<path to it>`, such as
+ *   `CFL, me@example.com/Inbox`, and doesn't say which is selected. So Move is pressed
+ *   only when there is one match and it is `scopeLabel`.
+ * - It has worked once the destination grew, or has the message in it: a move through the
+ *   dialog keeps the id.
  */
 const MOVE_DIALOG_HANDLER = `
 on fileThroughMoveDialog(theId, subj, leafName, scopeLabel, scopeId, countBefore, acctAddr)
@@ -235,29 +226,15 @@ end leaveMoveDialog
 `;
 
 /**
- * File emails into a folder of the account. Moving rewrites each message's id,
- * so the folder's ids are read before each move: its new id is that of the one
- * message the folder gained with its subject, and '' when there is no such
- * message or more than one, so another message landing there meanwhile is never
- * taken for it. Filed through the Move dialog, it keeps its id.
+ * Moving rewrites a message's id. The new one is that of the only message the folder
+ * gained with its subject, and '' when that can't be told.
  *
- * Outlook for Mac's `move` reports success even where it silently does nothing,
- * so each move is confirmed by the destination growing. One that didn't is
- * filed through Outlook's Move dialog instead (see MOVE_DIALOG_HANDLER), and
- * fails as its own item if that can't file it either. A count compared once
- * around the whole batch would let one real move cover for silent failures,
- * and give no per-item results when it tripped. A message already in the
- * destination counts as moved without being moved, as Windows' Move() to its
- * own folder does.
+ * `move` reports success even where it silently does nothing, so each is confirmed by the
+ * destination growing, and one that didn't is filed through the Move dialog. One count
+ * around the whole batch would let a real move cover for a silent failure.
  *
- * The dialog names a folder by its mailbox and the folders above it, so
- * `scopeLabel` is built from the destination's own chain of folders, the
- * nearest first, as the dialog would show it.
- *
- * Only the account's own mail is moved. A message id resolves against the whole
- * application, so each one is first shown to sit in this account — as Windows
- * resolves every id in the account's store — and one that doesn't fails as its
- * own item rather than being filed out of another mailbox.
+ * A message id resolves against the whole application, so each message is first shown to
+ * be in this account.
  */
 export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const folderPath = macRefPath(request.account, request.folder);
@@ -305,19 +282,16 @@ ${ownMailGuardSnippet(request.account, 'move', '            ')}
                 if (count of messages of scopeFolder) is not greater than countBefore then
                     my fileThroughMoveDialog((contents of theId), subj, scopeLeaf, scopeLabel, scopeId, countBefore, ${asString(request.account)})
                 end if
-                -- The dialog keeps the message's id; a scripted move rewrites it, and
-                -- then its id is the one the folder gained.
+                -- The dialog keeps the message's id; a scripted move rewrites it.
                 set keptId to false
                 try
                     if (id of folder of message id (contents of theId)) is scopeId then set keptId to true
                 end try
                 if not keptId then
                     set newId to ""
-                    -- Bound before the loop, so it walks a local list rather than asking
-                    -- Outlook for each item in turn.
+                    -- Bound first, so that the loop doesn't ask Outlook for each item.
                     set idsAfter to id of every message of scopeFolder
-                    -- Gained, and with its subject, even when it is the only one gained:
-                    -- another message landing there meanwhile is never taken for it.
+                    -- By its subject, as another message can land there meanwhile.
                     set sameSubject to {}
                     repeat with anId in idsAfter
                         if idsBefore does not contain (contents of anId) then

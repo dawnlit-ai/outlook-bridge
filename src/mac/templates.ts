@@ -1,9 +1,5 @@
-// Template emails: ordinary mail items kept in a mailbox folder and reused as
-// email bodies.
-//
-// Outlook for Mac serves a message's HTML through `content` — the same thing
-// COM's HTMLBody returns — which is what makes templates portable between the
-// two platforms.
+// `content` is a message's HTML, as COM's HTMLBody is, which makes templates portable
+// between the two platforms.
 import {
     asIdList,
     asInt,
@@ -36,22 +32,17 @@ import { findTemplateMarkers } from '../templateBody';
 import type { ReadTemplatesRequest, SaveTemplateRequest } from '../backend';
 import type { SaveTemplateResult, TemplateEmail, TemplateFolderResult } from '../types';
 
-/** A template body without its embedded images — see EMBEDDED_IMAGE_SOURCE. */
 function stripEmbeddedImages(html: string): string {
     return html.replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '');
 }
 
 /**
- * The template emails in a mailbox folder, newest first; a missing folder is
- * reported as folderFound:false with the mailbox's top-level folder names.
- *
- * Bodies are read in a second pass, for the chosen templates only: a folder of
- * Word-sized templates is megabytes, and pulling all of them through stdout on
- * a call that wanted one is what overruns the output limit.
+ * Bodies are read in a second pass, for the chosen templates only: a whole folder of
+ * Word-sized ones overruns the output limit.
  */
 export async function readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult> {
     const acct = await resolveMacAccount(request.account);
-    // Pass 1 — find the folder and index it: three bulk reads, no bodies.
+    // Pass 1: find the folder and index it.
     const records = splitRecords(await runOsaScript(`${FIND_FOLDER_HANDLER}
 tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
@@ -76,8 +67,7 @@ tell application "Microsoft Outlook"
         set modList to {}
     end try
     set hasMods to ((count of modList) is (count of idList))
-    -- The folder may sit up to the search depth down, so its whole chain is
-    -- reported, not just its name: the path is the one Windows' FolderPath gives.
+    -- The folder may be nested, so its whole chain is reported.
 ${folderChainSnippet('    ')}
     set out to ${asRow(['"1"', 'my sanitizeList(chainNames)'])}
     repeat with i from 1 to (count of idList)
@@ -102,13 +92,13 @@ end tell`, 'standard'));
             const parts = splitFields(record);
             return { id: field(parts, 0), subject: field(parts, 1).trim(), lastModified: field(parts, 2) };
         })
-        // Newest first, before the cap, so "the newest 20" means that.
+        // Newest first, before the cap.
         .sort((a, b) => b.lastModified.localeCompare(a.lastModified))
         .filter(item => !wanted || item.subject.toLowerCase() === wanted)
         .slice(0, request.limit);
     if (chosen.length === 0) return { folderFound: true, folderPath, templates: [], availableFolders: [] };
 
-    // Pass 2 — the bodies, for the chosen templates only.
+    // Pass 2: the bodies.
     const bodyProperty = request.includeBody ? 'content' : 'plain text content';
     const bodies = new Map<string, string>();
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
@@ -133,9 +123,6 @@ end tell`, 'standard');
     const templates: TemplateEmail[] = chosen.map(item => {
         const body = bodies.get(item.id) ?? '';
         const html = request.includeBody ? stripEmbeddedImages(body).slice(0, MAX_TEMPLATE_HTML) : '';
-        // With the HTML in hand it is authoritative (markers survive Word
-        // splitting them across tags); without it, the plain text is scanned,
-        // where a marker can't have been split.
         const markers = findTemplateMarkers(request.includeBody ? html : body);
         return {
             entryId: item.id,
@@ -151,15 +138,11 @@ end tell`, 'standard');
 }
 
 /**
- * Save a new template email into a folder, creating the folder at the mailbox
- * root when absent. Always adds a new item — never overwrites one.
- *
- * The template is made in the folder itself. Made without a place, a message
- * goes to the default mailbox's Drafts — in new Outlook, which publishes no
- * account object to set, that is On My Computer — and `move` from there into
- * an account's folder silently does nothing. An Outlook that can't make one in
- * place gets the old way: made, then moved. Either way a template that wasn't
- * filed is deleted, not left behind as a stray draft, and reported unsaved.
+ * The template is made in the folder itself. Made without a place, a message goes to the
+ * default mailbox's Drafts or, with no account object to set, to On My Computer's, and
+ * `move` from there silently does nothing. An Outlook that can't make one in place gets
+ * it made, then moved. Either way one that wasn't filed is deleted, not left behind as a
+ * stray draft.
  */
 export async function saveTemplateEmail(request: SaveTemplateRequest): Promise<SaveTemplateResult> {
     const acct = await resolveMacAccount(request.account);
@@ -198,8 +181,7 @@ tell application "Microsoft Outlook"
         try
             set account of newMsg to targetAcct
         end try
-        -- 'move' reports success even where it silently does nothing, so a
-        -- template that was never filed must not be reported as saved.
+        -- 'move' reports success even where it silently does nothing.
         move newMsg to theFolder
         if (count of messages of theFolder) is not greater than countBefore then
             try

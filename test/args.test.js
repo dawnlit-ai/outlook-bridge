@@ -1,5 +1,4 @@
-// Argument checking and the file-name rules — the boundary where caller input
-// becomes something a generated script can safely hold.
+// Argument checking and the file-name rules.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

@@ -1,12 +1,10 @@
-// An HTML email as plain text, laid out near enough to Outlook's own rendering
-// for whatever reads a body by its lines: a line per paragraph and table row,
-// a tab between cells.
+// An HTML email as plain text, near enough to Outlook's own rendering: a line per
+// paragraph and table row, a tab between cells.
 //
-// The HTML is a stranger's, so how long it takes may grow only with its length. A
-// pattern that runs from an opening to its end, `<!--` to `-->` or `<` to `>`, reads
-// all the rest of the email at each opening that has no end, and then starts again at
-// the next. 400 KB of nothing but openings took 17 seconds, with whatever was reading
-// the mail frozen. So openings past the last end are never tried.
+// The HTML is a stranger's, so the time this takes may grow only with its length. A
+// pattern from an opening to its end (`<!--` to `-->`) rereads the rest of the email at
+// each opening that has none, and 400 KB of those took 17 seconds. So openings past the
+// last end are never tried.
 
 const NAMED: Readonly<Record<string, string>> = {
     amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ',
@@ -33,8 +31,8 @@ function replaceUpTo(end: string, text: string, pattern: RegExp, by: string): st
 }
 
 /**
- * Where each element of these names (`style|script`) starts and ends, in order. One
- * inside another isn't found apart from it, nor is one that's never closed.
+ * Where each element of these names (`style|script`) starts and ends, in order. One that
+ * is never closed isn't found, nor is one inside another.
  */
 export function* elements(html: string, names: string): Generator<{ start: number; end: number }> {
     const opening = new RegExp(`<(${names})\\b`, 'gi');

@@ -1,36 +1,23 @@
 /**
- * Sections and placeholders in HTML email templates.
- *
- * A template email is an ordinary saved mail its owner edits in Outlook, so the
- * greeting, closing and signature stay theirs. Where one template serves several
- * kinds of reply, the variants live inside it between markers:
+ * Sections and placeholders in HTML email templates. A template is an ordinary saved
+ * email, and one that serves several kinds of reply holds each between markers:
  *
  *     Hello,
  *     [[ACCEPT]]    Thank you — we accept...            [[/ACCEPT]]
  *     [[DECLINE]]   Thank you for letting us know...    [[/DECLINE]]
- *     [[CLARIFY]]   {{QUESTIONS}}                       [[/CLARIFY]]
  *     Best regards, {{SIGNATURE}}
  *
- * Composing keeps the requested section, drops the others, and substitutes the
- * `{{PLACEHOLDER}}`s — so shared wording is written once and a caller names a
- * section instead of carrying the whole body.
- *
- * Everything works on the raw HTML string rather than a parsed tree: Word's
- * markup carries conditional comments and namespaced tags a parser round-trip
- * would rewrite, and the composed body must stay byte-identical to what was
- * written.
+ * This works on the raw HTML string: a parser would rewrite Word's conditional comments
+ * and namespaced tags.
  */
 
 import { OutlookError } from './errors';
 
-/** Marker and placeholder names: what a person can reasonably type in Outlook. */
 const NAME = '[A-Za-z0-9_-]{1,40}';
 
 /**
- * What Word may inject *between two characters of a marker*: tags (it splits
- * runs across <span>s freely), comments, non-breaking spaces, and the newlines
- * it wraps long lines with — sometimes mid-word. So `[[ACCEPT]]` is matched
- * character by character with this between, never as a literal string.
+ * What Word may put between two characters of a marker, even mid-word. So a marker is
+ * matched character by character with this between, never as a literal string.
  */
 const GAP = '(?:<!--[\\s\\S]*?-->|<[^>]*>|&nbsp;|&#160;|\\s)*';
 
@@ -38,15 +25,9 @@ const GAP = '(?:<!--[\\s\\S]*?-->|<[^>]*>|&nbsp;|&#160;|\\s)*';
 const BLOCK_TAGS = ['p', 'div', 'li'];
 
 /**
- * Block elements that make up one *line* of a template, for a token whose
- * empty value takes its whole line out (see `removeTokenLine`). Outermost
- * first: Word puts a <p> inside every table cell, so a token in a details table
- * has to drop the <tr> — dropping the <p> would leave the row's label beside a
- * blank cell.
- *
- * <div> is deliberately absent: it is rarely a line and often the wrapper around
- * the entire body, so a token directly inside one would take the whole email
- * with it. Deleting just the token is the safer miss.
+ * Elements that make up a line of a template, outermost first, for `removeTokenLine`.
+ * Word puts a <p> in every table cell, so a token there has to take the <tr>, or the
+ * row's label stays behind. <div> is left out: it often wraps the entire body.
  */
 const LINE_TAGS = ['tr', 'li', 'p'];
 
@@ -55,11 +36,8 @@ function escapeRe(s: string): string {
 }
 
 /**
- * Tag-tolerant matcher for one literal token, e.g. `[[/ACCEPT]]` or `{{QUESTIONS}}`.
- *
- * Memoized: the pattern interleaves `GAP` between every character, so a short
- * token compiles to hundreds of characters, and the replace loops ask for the
- * same token repeatedly while walking a template.
+ * Matches one token, such as `[[/ACCEPT]]`, whatever Word put inside it. Cached, as each
+ * pattern is long and asked for again and again.
  */
 const markerRegexCache = new Map<string, RegExp>();
 
@@ -83,11 +61,10 @@ function stripToText(html: string): string {
 export interface TemplateMarkers {
     /** Section names with both an opening and a closing marker, in document order. */
     sections: string[];
-    /** `{{NAME}}` placeholders found anywhere in the template. */
     placeholders: string[];
 }
 
-/** Find the markers in a template body (HTML, or the plain text Outlook derives from it). */
+/** Takes a template's HTML, or the plain text Outlook makes of it. */
 export function findTemplateMarkers(body: string): TemplateMarkers {
     const text = stripToText(body || '');
     const opened: string[] = [];
@@ -114,17 +91,12 @@ export function findTemplateMarkers(body: string): TemplateMarkers {
 }
 
 /**
- * Any `[[SECTION]]`, `[[/SECTION]]` or `{{PLACEHOLDER}}` token, paired or not, as
- * a pattern source JavaScript and .NET read the same way: Windows scans a
- * template's plain text with it inside PowerShell.
+ * Any marker or placeholder, paired or not. PowerShell scans with it too, so .NET has to
+ * read it the same way.
  */
 export const MARKER_TOKEN_SOURCE = `\\[\\[\\s*/?\\s*${NAME}\\s*\\]\\]|\\{\\{\\s*${NAME}\\s*\\}\\}`;
 
-/**
- * Every `[[...]]` / `{{...}}` token still in a body, paired or not — the last
- * check before a composed body goes out, so a half-deleted marker stops the
- * send instead of reaching a recipient.
- */
+/** Every marker still in a body: the last check, so that a half-deleted one stops the send. */
 function markerTokens(body: string): string[] {
     const text = stripToText(body || '');
     const re = new RegExp(MARKER_TOKEN_SOURCE, 'g');
@@ -143,10 +115,9 @@ interface Span {
 }
 
 /**
- * The nearest enclosing block element of [start, end), or null when the marker
- * isn't inside one. The closing tag is the first of the same name after the
- * marker — Word doesn't nest <p>, and where that guess is wrong the emptiness
- * test simply fails and the caller falls back to the marker's own span.
+ * The nearest block element around [start, end), or null. Its closing tag is taken to be
+ * the first of that name after the marker. Where that guess is wrong, `markerSpan` finds
+ * the block not empty and cuts only the marker.
  */
 function enclosingBlock(html: string, start: number, end: number, tags: string[] = BLOCK_TAGS): {
     block: Span;
@@ -177,8 +148,8 @@ function enclosingBlock(html: string, start: number, end: number, tags: string[]
 }
 
 /**
- * What to delete for a marker: its whole paragraph when the marker is alone in
- * it (removing only the text would leave a blank line), else just the marker.
+ * What to delete for a marker: its whole paragraph when it is alone in it, so that no
+ * blank line is left, else just the marker.
  */
 function markerSpan(html: string, start: number, end: number): Span {
     const found = enclosingBlock(html, start, end);
@@ -194,11 +165,8 @@ function locate(html: string, token: string): Span | null {
 
 // ── Single-token fill ───────────────────────────────────────────────────
 //
-// The section machinery above is for templates holding several variants of
-// one email. These are for the simpler case: fixed wording with details typed
-// elsewhere and dropped into tokens of the caller's own choosing (`{Name}`,
-// `%NAME%`, …). Same tag-tolerant matching, since these templates are edited in
-// Outlook too.
+// For fixed wording with a few details dropped into tokens of the caller's own choosing
+// (`{Name}`, `%NAME%`, …).
 
 /** Replace every occurrence of `token` with `value`, which is never rescanned. */
 export function replaceToken(html: string, token: string, value: string): string {
@@ -213,10 +181,8 @@ export function replaceToken(html: string, token: string, value: string): string
 }
 
 /**
- * Remove `token` together with the line it sits on — the table row or
- * paragraph, label included. For an optional detail this is the difference
- * between the email not mentioning it and a heading with nothing under it.
- * Falls back to deleting just the token when it isn't inside a line element.
+ * Remove `token` with the table row or paragraph it sits in, label included, or by itself
+ * when it is in neither.
  */
 export function removeTokenLine(html: string, token: string): string {
     let out = html;
@@ -229,13 +195,9 @@ export function removeTokenLine(html: string, token: string): string {
 }
 
 /**
- * The line to delete for a token at `at`: its enclosing row or paragraph, or
- * the token's own span when it isn't in one.
- *
- * `enclosingBlock` returns the *nearest* opening tag before the token, which is
- * only the enclosing one if it hasn't been closed already — a token in a
- * paragraph after a table has a `<tr>` before it and a `</tr>` after it without
- * being inside a row, and taking that span would delete the table.
+ * The row or paragraph around a token, or its own span. The nearest opening tag may be
+ * closed already, as a table's last `<tr>` is before the paragraph after it: taking that
+ * would delete the table.
  */
 function lineSpan(html: string, at: Span): Span {
     for (const tag of LINE_TAGS) {
@@ -247,17 +209,15 @@ function lineSpan(html: string, at: Span): Span {
     return at;
 }
 
-/** Which of `tokens` the template actually uses — what the caller has to supply. */
+/** Which of `tokens` the template uses. */
 export function findTokens(html: string, tokens: readonly string[]): string[] {
     const text = stripToText(html || '');
     return tokens.filter(token => markerRegex(token).test(text));
 }
 
 /**
- * `{Token}`-shaped text still in a filled-in body: a placeholder misspelled
- * while editing, or one nothing supplied. Reads visible text only, so the
- * braces of a <style> block are not mistaken for placeholders. Catches a
- * leftover `{{TOKEN}}` too, reported by its inner `{TOKEN}`.
+ * `{Token}`s still in the visible text of a filled-in body: misspelled, or never
+ * supplied. A leftover `{{TOKEN}}` is reported as `{TOKEN}`.
  */
 export function findUnfilledTokens(html: string): string[] {
     const text = stripToText((html || '').replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ''));
@@ -272,19 +232,17 @@ export function findUnfilledTokens(html: string): string[] {
 }
 
 export interface ComposeOptions {
-    /** Section to keep; the other sections are dropped with their markers. */
+    /** Section to keep; the others are dropped. */
     section?: string;
-    /** `{{NAME}}` → HTML to substitute. Names match case-insensitively. */
+    /** `{{NAME}}` → HTML to substitute. Names match ignoring case. */
     placeholders?: Readonly<Record<string, string>>;
     /** The template's name, for error messages. */
     label?: string;
 }
 
 /**
- * Reduce a template body to the one email that goes out: keep `section`, drop
- * the rest, fill the placeholders. Throws INVALID_REQUEST rather than guessing —
- * a template edited into an unusable state has to stop the send, not deliver a
- * body with `[[ACCEPT]]` or an unfilled placeholder in it.
+ * Reduce a template to the one email that goes out: keep `section`, drop the rest, fill
+ * the placeholders. Throws INVALID_REQUEST rather than send a marker to a recipient.
  */
 export function composeTemplateBody(html: string, options: ComposeOptions = {}): string {
     const label = options.label ? `Template '${options.label}'` : 'The template';
@@ -303,8 +261,7 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
         );
     }
 
-    // Deletions are collected first and applied right to left, so each span's
-    // offsets still refer to the string they were measured against.
+    // Applied right to left, so that each span's offsets still hold.
     const cuts: Span[] = [];
     for (const name of sections) {
         const open = locate(html, `[[${name}]]`);
@@ -334,8 +291,7 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
             );
         }
         const m = markerRegex(`{{${key}}}`).exec(out);
-        // In the template but gone from `out` means it lived in a dropped
-        // section: the caller supplying more than one variant needs, not an error.
+        // In the template but not in `out`: it was in a dropped section, which is no error.
         if (m) out = out.slice(0, m.index) + (value ?? '') + out.slice(m.index + m[0].length);
     }
 

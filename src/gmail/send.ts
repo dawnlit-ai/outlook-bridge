@@ -1,7 +1,5 @@
-// Composing mail in Gmail, and the drafts folder.
-//
-// A draft's `entryId` is Gmail's draft id. It stays the same while the draft is
-// edited, where the id of the message inside it doesn't.
+// Composing mail in Gmail, and its drafts. A draft's `entryId` is Gmail's draft id: the
+// id of the message inside it changes as the draft is edited.
 import { hasCode, OutlookError } from '../errors';
 import { FolderId } from '../mail';
 import { parseRecipient, recipientList } from '../shared/args';
@@ -44,7 +42,6 @@ interface GmailDraft {
 const webUrl = (account: string, place: string): string =>
     `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#${place}`;
 
-/** Show an email in Gmail, in the browser. */
 export async function openEmail(access: GmailAccess, email: Parameters<typeof fetchEmail>[1]): Promise<void> {
     // Fetched first, so an email that has gone is an error here and not a blank page there.
     const { session, message } = await fetchEmail(access, email, 'quick');
@@ -70,7 +67,7 @@ async function senderFor(session: GmailSession): Promise<string> {
     return name ? `"${name}" <${session.account}>` : session.account;
 }
 
-/** Send the email, or file it as a draft and, to show it, open that. Returns the id of a draft only filed. */
+/** Returns the draft's id when it was only filed, else ''. */
 async function dispose(
     access: GmailAccess, session: GmailSession, email: OutgoingEmail, as: ComposeAs, threadId?: string,
 ): Promise<string> {
@@ -124,7 +121,6 @@ function quoted(message: GmailMessage): string {
         + `${styles}<div>${original}</div>`;
 }
 
-/** The pictures the original's text shows, to go with it. */
 async function quotedPictures(session: GmailSession, message: GmailMessage): Promise<FilePart[]> {
     const html = bodyHtml(message);
     const shown = inlineParts(message).filter(({ contentId }) => html.includes(`cid:${contentId}`));
@@ -203,7 +199,7 @@ function decodedEntry(entry: string): string {
 
 // ── Drafts ───────────────────────────────────────────────────────────────
 
-/** Every draft's id and its message's, newest first as Gmail lists them. */
+/** Newest first, as Gmail lists them. */
 async function listDraftIds(session: GmailSession): Promise<{ id: string; messageId: string }[]> {
     const drafts: { id: string; messageId: string }[] = [];
     let pageToken: string | undefined;
@@ -248,7 +244,7 @@ export async function listDrafts(access: GmailAccess, request: ListDraftsRequest
     return rows.filter(row => row !== null);
 }
 
-/** Act on each named draft in turn, reporting what fails. An id may be the draft's, or its message's from a listing of Drafts. */
+/** An id may be the draft's, or its message's from a listing of Drafts. */
 async function eachDraft(
     session: GmailSession, entryIds: readonly string[], act: (draft: {
         id: string;
@@ -281,7 +277,7 @@ export async function sendDrafts(access: GmailAccess, request: EntryIdsRequest):
     return { sent: done, failed };
 }
 
-/** Into Trash, as Outlook puts them in Deleted Items: Gmail's own draft delete is for good. */
+/** Into Trash: Gmail's own draft delete is for good. */
 export async function deleteDrafts(access: GmailAccess, request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const session = await openSession(access, request.account, 'standard');
     const { done, failed } = await eachDraft(session, request.entryIds, ({ messageId }) =>

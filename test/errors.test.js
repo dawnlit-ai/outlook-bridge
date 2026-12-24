@@ -1,7 +1,4 @@
-// The error taxonomy, and the classifier that decides which error a failed run
-// is. The codes are the package's API — the messages beside them are not — so
-// the point of pinning them is that a reworded message can't change what a
-// caller's `switch (error.code)` sees.
+// The codes are the package's API and the messages aren't, so the codes are pinned here.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

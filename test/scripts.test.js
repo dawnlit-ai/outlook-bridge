@@ -1,10 +1,5 @@
-// The script fragments themselves.
-//
-// Neither platform's automation can run in CI, but its scripts can be checked.
-// The PowerShell fragments are checked for shape and escaping here (and every
-// whole script is parsed in windowsScripts.test.js); on a Mac with Outlook, the
-// AppleScript fragments go through osacompile, which resolves dictionary terms
-// without opening a session or touching a mailbox.
+// The script fragments, checked for shape and escaping, and on a Mac with Outlook
+// compiled too. Whole scripts are in windowsScripts.test.js and macScripts.test.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

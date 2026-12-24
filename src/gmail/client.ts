@@ -1,8 +1,6 @@
-// Talking to the Gmail API: one request at a time, within Google's quota.
-//
-// A request that changes the mailbox is sent again only when Google said it didn't
-// act on it, or when acting twice comes to the same: an email whose sending ended
-// with no answer may have gone, and must not go twice.
+// Talking to the Gmail API, within Google's quota. A request that changes the mailbox is
+// sent again only when Google said it didn't act on it, or when acting twice comes to the
+// same: a send that got no answer may have gone, and must not go twice.
 import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { hasCode, OutlookError } from '../errors';
@@ -11,7 +9,7 @@ import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 const UPLOAD_API = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/';
 
-/** Where the mail comes from: the mailboxes signed in to, and a token for each. */
+/** The mailboxes signed in to, and a token for each. */
 export interface GmailAccess {
     /** Asked again on every call. */
     accounts(): readonly string[] | Promise<readonly string[]>;
@@ -19,16 +17,14 @@ export interface GmailAccess {
     /** `rejected` is the token Google has just refused, so a cached copy of it isn't handed back. */
     accessToken(account: string, rejected?: string): string | Promise<string>;
 
-    /** Open a page in the browser: where Gmail shows an email, or a draft to finish. */
     open(url: string): void | Promise<void>;
 }
 
 // ── Quota ────────────────────────────────────────────────────────────────
 //
-// Google allows a user 6,000 units a minute and refuses what goes over, so
-// requests are paced here rather than sent and refused.
+// Google refuses what goes over 6,000 units a minute for a user, so requests are paced.
 
-/** What each request costs, in Google's quota units. */
+/** In Google's quota units. */
 export const QUOTA_COST = {
     labels: 1,
     list: 5,
@@ -55,9 +51,8 @@ export interface Booking {
 }
 
 /**
- * Book `units` at the earliest time that keeps every minute within the quota,
- * and return that time. `bookings` is in time order and is kept so; those more
- * than a minute old are dropped.
+ * Book `units` at the earliest time that keeps every minute within the quota, and return
+ * that time. `bookings` is kept in time order, without any more than a minute old.
  */
 export function book(bookings: Booking[], units: number, now: number): number {
     while (bookings.length > 0 && bookings[0].at <= now - MINUTE_MS) bookings.shift();
@@ -65,7 +60,7 @@ export function book(bookings: Booking[], units: number, now: number): number {
     let at = Math.max(now, bookings.at(-1)?.at ?? 0);
     const counted = bookings.filter(b => b.at > at - MINUTE_MS);
     let spent = counted.reduce((sum, b) => sum + b.units, 0);
-    // Then as the oldest pass out of the minute, until enough of them have.
+    // Then as the oldest pass out of the minute.
     for (const booking of counted) {
         if (spent + units <= UNITS_PER_MINUTE) break;
         at = booking.at + MINUTE_MS;
@@ -80,10 +75,10 @@ const booked = new Map<string, Booking[]>();
 
 // ── Requests ─────────────────────────────────────────────────────────────
 
-/** How many requests one operation has under way at a time. */
+/** Per operation. */
 const CONCURRENCY = 8;
 
-/** Tries at a request Google was too busy to answer, the first included. */
+/** The first included. */
 const MAX_TRIES = 6;
 
 /** Google's own words for "too many requests", which it sends as a 403 as well as a 429. */
@@ -97,7 +92,6 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 /** Said of a send that ended with no clear answer. */
 const MAY_HAVE_GONE = '. It may have gone through all the same: look in Gmail before trying again';
 
-/** What a request that changes the mailbox carries. */
 interface Payload {
     body: string | Buffer | undefined;
     contentType: string;
@@ -121,8 +115,8 @@ function googleError(body: unknown, status: number): GoogleError {
 }
 
 /**
- * Whether an operation was ended before its work was, by its caller or by its time
- * running out. A batch stops at that, where one bad item is only reported.
+ * Whether the operation itself was ended, by its caller or by running out of time. A
+ * batch stops at that, where one bad item is only reported.
  */
 export const isCutOff = (error: unknown): boolean => hasCode(error, 'ABORTED') || hasCode(error, 'TIMEOUT');
 
@@ -141,7 +135,7 @@ export class GmailSession {
         this.endIn(this.timeoutMs);
     }
 
-    /** GET `path` below the mailbox, as JSON. A 404 is a NOT_FOUND email. */
+    /** A 404 is a NOT_FOUND email. */
     async get<T>(path: string, query: Query, units: number): Promise<T> {
         const url = new URL(path, API);
         for (const [name, value] of Object.entries(query)) {
@@ -151,14 +145,13 @@ export class GmailSession {
         return this.run<T>(url, units);
     }
 
-    /** POST `body` to `path` below the mailbox, as JSON. */
     async post<T>(path: string, body: unknown, units: number, { repeatable = false } = {}): Promise<T> {
         return this.run<T>(new URL(path, API), units, {
             body: body === undefined ? undefined : JSON.stringify(body), contentType: 'application/json', repeatable,
         });
     }
 
-    /** POST an email as it will be sent, with what Gmail is to know about it beside it. */
+    /** `about` is what Gmail is told beside the email, such as its thread. */
     async upload<T>(path: string, about: object, email: Buffer, units: number): Promise<T> {
         const url = new URL(path, UPLOAD_API);
         url.searchParams.set('uploadType', 'multipart');
@@ -197,7 +190,7 @@ export class GmailSession {
     }
 
     private async run<T>(url: URL, units: number, payload?: Payload): Promise<T> {
-        // What was asked for, without the token or the email: neither belongs in a log.
+        // Without the token or the email: neither belongs in a log.
         const request = `${payload ? 'POST' : 'GET'} ${url.pathname}${url.search}`;
         const startedAt = Date.now();
         try {
@@ -205,8 +198,7 @@ export class GmailSession {
             reportRun({ runner: 'gmail', script: request, durationMs: Date.now() - startedAt });
             return result;
         } catch (caught) {
-            // Ended while it waited its turn, or for a token: Google never had it. What was
-            // ended after that is an error of the package's own already.
+            // Ended while it waited for its turn or a token. After that, it is an OutlookError already.
             const error = this.signal.aborted && !(caught instanceof OutlookError) ? this.cutOff(request) : caught;
             reportRun({
                 runner: 'gmail',
@@ -253,12 +245,10 @@ export class GmailSession {
 
             const { message, reason } = googleError(body, response.status);
             if (response.status === 401 && !renewed) {
-                // Expired or revoked since it was got: once more, with a new one.
-                // Requests refused together share the one renewal.
+                // Expired or revoked: once more, with a new one. Requests refused together share it.
                 renewed = true;
                 if (this.token === using) this.token = this.freshToken(token);
-                // Waited for here, before a turn is: a sign-in that has lapsed is heard of now,
-                // and not left for no one to catch while the quota has no room.
+                // Awaited now, or a lapsed sign-in would go unhandled while the quota is waited for.
                 await this.unlessCutOff(this.token!);
                 continue;
             }
@@ -288,11 +278,9 @@ export class GmailSession {
     }
 
     /**
-     * Wait until the quota has room for `units`.
-     *
-     * An operation's own budget is there to end a request Google never answers, so it
-     * starts again from when each one may go: a search of a busy mailbox waits its turn
-     * for minutes with nothing wrong. A ceiling its caller set is never moved.
+     * Wait until the quota has room for `units`. The operation's own budget starts again
+     * from then, since a search of a busy mailbox can wait for minutes with nothing
+     * wrong. A ceiling its caller set is never moved.
      */
     private async afford(units: number): Promise<void> {
         const key = this.account.toLowerCase();
@@ -313,8 +301,8 @@ export class GmailSession {
     }
 
     /**
-     * What `answer` gives, unless the operation ends first. A token comes from the caller's
-     * own code, which can't be stopped from here, only no longer waited for.
+     * What `answer` gives, unless the operation ends first. A token comes from the
+     * caller's own code, which can't be stopped, only no longer waited for.
      */
     private unlessCutOff<T>(answer: Promise<T>): Promise<T> {
         return new Promise((resolve, reject) => {
@@ -331,7 +319,7 @@ export class GmailSession {
         await sleep(wait, undefined, { signal: this.signal });
     }
 
-    /** The error for a request the operation ended before the answer to; `after` is what else there is to say. */
+    /** For a request cut off before its answer; `after` is what else there is to say. */
     private cutOff(request: string, after = ''): OutlookError {
         const callers = getConfig().signal;
         if (callers?.aborted) {
@@ -342,7 +330,7 @@ export class GmailSession {
     }
 }
 
-/** What went wrong on the network: fetch says only "fetch failed", and why in its cause. */
+/** fetch says only "fetch failed", and why in its cause. */
 export function causeOf(error: unknown): string {
     if (!(error instanceof Error)) return String(error);
     return error.cause instanceof Error && error.cause.message ? error.cause.message : error.message;
