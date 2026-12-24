@@ -1,47 +1,50 @@
 // What a platform implements.
 //
 // The public operations (bridge.ts) check every argument, apply every default,
-// and do all the work that is the same on both platforms — composing a reply
+// and do all the work that is the same on every platform — composing a reply
 // from a template, splitting a body from its quoted thread, choosing where
 // attachments go. What reaches a backend is a request in its final shape: counts
 // are whole numbers in range, strings are trimmed, folders are parsed, and each
 // field the platform's script needs is present. A backend's job is only to turn
 // that request into Outlook automation and its output into the result.
 import type {
-    CleanUndeliverableResult,
+    Bounce,
+    ComposeAs,
     DeleteDraftsResult,
-    DeleteMailResult,
+    DeleteEmailsResult,
+    Email,
     EmailLocator,
-    InboxEmail,
     InboxFolderInfo,
-    InboxSearchMatch,
     ListDraftsResult,
-    MailFolderRef,
     MoveEmailsResult,
-    PurgeDeletedItemsResult,
     ReplyEmailResult,
     SavedAttachment,
     SaveTemplateResult,
-    SelectedEmail,
     SendDraftsResult,
     SendEmailResult,
-    SentRecipientGroup,
     TemplateFolderResult,
 } from './types';
-
-/** What to do with a composed email. */
-export type Disposition =
-/** Send it now. */
-    | 'send'
-    /** Open it in a compose window for review. */
-    | 'display'
-    /** File it into Drafts without a window. */
-    | 'save';
 
 export interface AccountRequest {
     /** The mailbox's SMTP address, trimmed. */
     readonly account: string;
 }
+
+/** A folder named by a caller, parsed (see `mailFolderRef`). */
+export interface MailFolderRef {
+    /**
+     * olDefaultFolders id of the well-known root the path starts from, or
+     * `MAILBOX_ROOT` (0) for the top of the mailbox, beside the Inbox.
+     */
+    rootId: number;
+    /** That root as the caller spelled it, for messages: the mailbox, for the top of one. */
+    rootLabel: string;
+    /** Path segments below the root. */
+    segments: string[];
+}
+
+/** An email as a backend reads it: `body` is all the text read, the quoted thread still in it. */
+export type RawEmail = Omit<Email, 'quoted'>;
 
 export interface SendRequest extends AccountRequest {
     /** One entry per recipient, each an address or a display-name form. */
@@ -52,8 +55,8 @@ export interface SendRequest extends AccountRequest {
     readonly htmlBody: string;
     /** Absolute paths, each verified to exist. */
     readonly attachments: readonly string[];
-    readonly disposition: Disposition;
-    /** Display only: show it even from a mailbox other than `account`, and say which. */
+    readonly as: ComposeAs;
+    /** In a window only: show it even from a mailbox other than `account`, and say which. */
     readonly allowOtherSender: boolean;
 }
 
@@ -62,10 +65,10 @@ export interface ReplyRequest extends AccountRequest {
     /** The HTML to insert above the quoted original, fully composed. */
     readonly html: string;
     readonly replyAll: boolean;
-    readonly disposition: Disposition;
+    readonly as: ComposeAs;
 }
 
-export interface ReadInboxRequest extends AccountRequest {
+export interface ListEmailsRequest extends AccountRequest {
     readonly folder: MailFolderRef;
     /** The folder as the caller wrote it, for messages. */
     readonly folderLabel: string;
@@ -86,35 +89,10 @@ export interface SearchRequest extends AccountRequest {
     readonly includeBody: boolean;
 }
 
-/** One email as a backend reads it, before any splitting or capping. */
-export interface RawEmail {
-    readonly entryId: string;
-    readonly subject: string;
-    readonly senderName: string;
-    readonly senderEmail: string;
-    readonly receivedTime: string;
-    /** The full plain-text body. */
-    readonly body: string;
-    readonly attachmentNames: readonly string[];
-}
-
 export interface ListFoldersRequest extends AccountRequest {
     readonly maxDepth: number;
     /** Below the Inbox, or from the top of the mailbox. */
     readonly from: 'inbox' | 'mailbox';
-}
-
-export interface MoveRequest extends AccountRequest {
-    /** Non-empty, deduplicated. */
-    readonly entryIds: readonly string[];
-    readonly folder: MailFolderRef;
-    readonly folderLabel: string;
-    readonly createIfMissing: boolean;
-}
-
-export interface ListDraftsRequest extends AccountRequest {
-    readonly limit: number;
-    readonly previewChars: number;
 }
 
 export interface EntryIdsRequest extends AccountRequest {
@@ -122,14 +100,20 @@ export interface EntryIdsRequest extends AccountRequest {
     readonly entryIds: readonly string[];
 }
 
+export interface MoveRequest extends EntryIdsRequest {
+    readonly folder: MailFolderRef;
+    readonly folderLabel: string;
+    readonly createIfMissing: boolean;
+}
+
 export interface DeleteEmailsRequest extends EntryIdsRequest {
     readonly allowProtected: boolean;
     readonly dryRun: boolean;
 }
 
-export interface PurgeRequest extends AccountRequest {
-    readonly olderThanDays: number;
-    readonly dryRun: boolean;
+export interface ListDraftsRequest extends AccountRequest {
+    readonly limit: number;
+    readonly previewChars: number;
 }
 
 export interface SaveAttachmentsRequest {
@@ -140,19 +124,23 @@ export interface SaveAttachmentsRequest {
     readonly destDir: string;
 }
 
-export interface CleanUndeliverableRequest extends AccountRequest {
+export interface ListBouncesRequest extends AccountRequest {
     readonly daysBack: number;
-    readonly dryRun: boolean;
-}
-
-export interface CollectBouncesRequest extends AccountRequest {
-    readonly daysBack: number;
+    /** Scan Deleted Items too, so bounces already cleaned away still count. */
     readonly includeDeletedItems: boolean;
 }
 
 export interface SentGroupsRequest extends AccountRequest {
     readonly daysBack: number;
     readonly limit: number;
+}
+
+/** One sent message and every SMTP address it went to (To, CC and BCC). */
+export interface SentRecipientGroup {
+    entryId: string;
+    subject: string;
+    sentOn: string;
+    recipients: string[];
 }
 
 export interface ReadTemplatesRequest extends AccountRequest {
@@ -169,61 +157,49 @@ export interface SaveTemplateRequest extends AccountRequest {
     readonly htmlBody: string;
 }
 
-export interface EditTemplateRequest {
-    readonly label: string;
-    readonly html: string;
-}
-
-/** One platform's Outlook automation. */
+/** One kind of mailbox: Outlook on Windows, Outlook on macOS, or Gmail. */
 export interface Backend {
-    getOutlookAccounts(): Promise<string[]>;
+    getAccounts(): Promise<string[]>;
 
-    sendOutlookEmail(request: SendRequest): Promise<SendEmailResult>;
+    listEmails(request: ListEmailsRequest): Promise<RawEmail[]>;
 
-    replyOutlookEmail(request: ReplyRequest): Promise<ReplyEmailResult>;
-
-    readInboxEmails(request: ReadInboxRequest): Promise<InboxEmail[]>;
-
-    searchInboxByFilter(request: SearchRequest): Promise<InboxSearchMatch[]>;
-
-    readSelectedEmail(): Promise<SelectedEmail>;
+    searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]>;
 
     readEmailBody(email: EmailLocator): Promise<RawEmail>;
 
-    openOutlookEmail(email: EmailLocator): Promise<void>;
+    readSelectedEmail(): Promise<RawEmail>;
+
+    openEmail(email: EmailLocator): Promise<void>;
+
+    sendEmail(request: SendRequest): Promise<SendEmailResult>;
+
+    replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult>;
 
     listInboxFolders(request: ListFoldersRequest): Promise<InboxFolderInfo[]>;
 
-    moveOutlookEmails(request: MoveRequest): Promise<MoveEmailsResult>;
+    moveEmails(request: MoveRequest): Promise<MoveEmailsResult>;
 
-    listOutlookDrafts(request: ListDraftsRequest): Promise<ListDraftsResult>;
+    deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult>;
+
+    listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult>;
 
     sendDrafts(request: EntryIdsRequest): Promise<SendDraftsResult>;
 
-    sendAllDrafts(request: AccountRequest): Promise<SendDraftsResult>;
-
-    deleteOutlookDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult>;
-
-    deleteOutlookEmails(request: DeleteEmailsRequest): Promise<DeleteMailResult>;
-
-    purgeDeletedItems(request: PurgeRequest): Promise<PurgeDeletedItemsResult>;
+    deleteDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult>;
 
     saveEmailAttachments(request: SaveAttachmentsRequest): Promise<SavedAttachment[]>;
 
-    cleanUndeliverableEmails(request: CleanUndeliverableRequest): Promise<CleanUndeliverableResult>;
+    listBounces(request: ListBouncesRequest): Promise<Bounce[]>;
 
-    collectBouncedRecipients(request: CollectBouncesRequest): Promise<string[]>;
-
+    /** What readBounceReport measures the bounces against: Sent Items, newest first. */
     readSentRecipientGroups(request: SentGroupsRequest): Promise<SentRecipientGroup[]>;
 
-    listOutlookSignatures(): Promise<string[]>;
+    listSignatures(): Promise<string[]>;
 
     /** '' when there is no signature by that name. */
-    readOutlookSignatureHtml(name: string): Promise<string>;
+    readSignatureHtml(name: string): Promise<string>;
 
     readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult>;
 
     saveTemplateEmail(request: SaveTemplateRequest): Promise<SaveTemplateResult>;
-
-    editEmailTemplate(request: EditTemplateRequest): Promise<string>;
 }

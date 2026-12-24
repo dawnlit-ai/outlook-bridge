@@ -13,7 +13,7 @@ import { strList } from './json';
  * address; a data file's store is named whatever it was called ("Archive") and
  * names no mailbox a caller could pass back in.
  */
-export async function getOutlookAccounts(): Promise<string[]> {
+export async function getAccounts(): Promise<string[]> {
     const output = await runPowerShellJson(`${SESSION_PS}
 $seen = @{}
 $accounts = @()

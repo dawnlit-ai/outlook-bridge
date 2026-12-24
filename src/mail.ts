@@ -1,9 +1,8 @@
-// Platform-neutral mail helpers: folder strings, reply prefixes, splitting a
-// reply from the thread it quotes, and what deleting mail reports. Pure
-// functions, usable without Outlook, and shared by both platforms so neither can
-// come to read these differently.
-import { InvalidRequestError } from './errors';
-import type { DeleteMailOutcome, DeleteMailResult, MailFolderRef } from './types';
+// Platform-neutral mail helpers: folder strings, reply prefixes, and splitting a
+// reply from the thread it quotes. Pure functions, usable without Outlook, and
+// shared by every backend so none can come to read these differently.
+import { OutlookError } from './errors';
+import type { MailFolderRef } from './backend';
 
 /**
  * Outlook's olDefaultFolders ids for the folders this package addresses by
@@ -56,29 +55,18 @@ const INBOX_REF: Readonly<MailFolderRef> = Object.freeze({
 
 /**
  * Roots whose contents are received or sent mail rather than working state —
- * what `deleteOutlookEmails` refuses to touch, subfolders included, unless
+ * what `deleteEmails` refuses to touch, subfolders included, unless
  * allowed. Matched by id on both platforms, as every role is.
  */
 export const PROTECTED_ROOTS: readonly number[] = Object.freeze([FolderId.Inbox, FolderId.SentMail]);
 
 /**
- * Why `deleteOutlookEmails` refuses an item, worded once for both platforms —
- * it reaches the caller verbatim as a per-item `reason`.
+ * Why `deleteEmails` refuses an item, worded once for every backend. It names the
+ * folder, as a wrong id shows by where it led. The folder arrives as a string so
+ * the Windows script can build the same sentence from a PowerShell variable.
  */
-export const PROTECTED_MAIL_REASON =
-    'received or sent mail (Inbox/Sent Items or a subfolder) - pass allowProtected to override';
-
-const DELETE_STATUSES: readonly DeleteMailOutcome['status'][] = ['deleted', 'would-delete', 'refused', 'failed'];
-
-/** The status a delete script reported for one item; anything it shouldn't have said is a failure. */
-export function deleteStatus(reported: string): DeleteMailOutcome['status'] {
-    return DELETE_STATUSES.find(status => status === reported) ?? 'failed';
-}
-
-/** A deleteOutlookEmails result: every outcome, and how many ended each way. */
-export function deleteMailResult(dryRun: boolean, items: DeleteMailOutcome[]): DeleteMailResult {
-    const tally = (status: DeleteMailOutcome['status']) => items.filter(item => item.status === status).length;
-    return { dryRun, deleted: tally('deleted'), refused: tally('refused'), failed: tally('failed'), items };
+export function protectedMailMessage(folderPath: string): string {
+    return `received or sent mail, in ${folderPath} - pass allowProtected to delete it`;
 }
 
 /**
@@ -131,16 +119,6 @@ const REPLY_PREFIXES: readonly string[] = [
 export const REPLY_PREFIX_SOURCE =
     '^\\s*(?:' + REPLY_PREFIXES.join('|') + ')\\s*(?:\\[\\d+\\])?\\s*[:\\uFF1A]';
 export const REPLY_PREFIX = new RegExp(REPLY_PREFIX_SOURCE, 'i');
-
-/**
- * Whether a subject opens on a reply or forward prefix.
- *
- * This reads what the subject claims, not how the email was made: a forward
- * carries a prefix too, and a client can leave one off a real reply.
- */
-export function hasReplyPrefix(subject: string): boolean {
-    return REPLY_PREFIX.test(subject);
-}
 
 /**
  * The subject every message in a thread shares: every reply and forward prefix
@@ -217,7 +195,7 @@ export function mailFolderRef(folder: string): MailFolderRef {
 export function folderOption(folder: string | undefined): { ref: MailFolderRef; label: string } {
     if (folder === undefined || folder.trim() === '') return { ref: INBOX_REF, label: 'Inbox' };
     if (folderSegments(folder).length === 0) {
-        throw new InvalidRequestError(`Folder '${folder}' does not name a folder.`);
+        throw new OutlookError('INVALID_REQUEST', `Folder '${folder}' does not name a folder.`);
     }
     return { ref: mailFolderRef(folder), label: folder.trim() };
 }
@@ -235,26 +213,23 @@ export function folderOption(folder: string | undefined): { ref: MailFolderRef; 
  * that opens on a quote — the split is abandoned and everything is `body`,
  * since losing the sender's actual words is the one outcome worth avoiding.
  */
-export function splitQuotedOriginal(text: string): { body: string; quoted: string; separator: string } {
+export function splitQuotedOriginal(text: string): { body: string; quoted: string } {
     const lines = text.split(/\r?\n/);
-    const whole = { body: text, quoted: '', separator: '' };
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        let separator = '';
-        if (/^-{2,}\s*original message\s*-{2,}$/i.test(line)) separator = '-----Original Message-----';
+    const at = lines.findIndex((line, i) => opensQuote(line, lines[i + 1] ?? ''));
+    const body = at === -1 ? '' : lines.slice(0, at).join('\n').trimEnd();
+    if (!body.trim()) return { body: text, quoted: '' };
+    return { body, quoted: lines.slice(at).join('\n').trim() };
+}
+
+/** Whether a line is where the quoted thread starts, going by the one after it too. */
+function opensQuote(line: string, next: string): boolean {
+    const text = line.trim();
+    return /^-{2,}\s*original message\s*-{2,}$/i.test(text)
         // Outlook's HTML thread rule, directly above the From:/Sent: block.
-        else if (/^_{10,}$/.test(line)) separator = 'Outlook thread rule';
+        || /^_{10,}$/.test(text)
         // "On Tue, Jul 21, 2026 at 9:14 AM Jo Doe <jo@example.com> wrote:"
-        else if (/^on\b.{5,300}\bwrote:$/i.test(line)) separator = 'On … wrote:';
-        else if (/^>/.test(lines[i])) separator = '> quoted lines';
+        || /^on\b.{5,300}\bwrote:$/i.test(text)
+        || line.startsWith('>')
         // A bare header block: "From: …" followed by another header line.
-        else if (/^from:\s*\S/i.test(line) && /^(sent|date|to|subject|cc):/i.test((lines[i + 1] || '').trim())) {
-            separator = 'From:/Sent: header block';
-        }
-        if (!separator) continue;
-        const body = lines.slice(0, i).join('\n').trimEnd();
-        if (!body.trim()) return whole;
-        return { body, quoted: lines.slice(i).join('\n').trim(), separator };
-    }
-    return whole;
+        || (/^from:\s*\S/i.test(text) && /^(sent|date|to|subject|cc):/i.test(next.trim()));
 }

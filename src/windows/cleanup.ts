@@ -1,14 +1,14 @@
-// Deleting mail, and emptying what was already deleted.
-import { psArray, psBool, psInt, psString, runPowerShellJson } from './run';
-import { accountScript, cutoffScript, DELIVERY_STORE_PS } from './scripts';
-import { num, record, str, toArray } from './json';
-import { deleteMailResult, deleteStatus, FolderId, PROTECTED_MAIL_REASON, PROTECTED_ROOTS } from '../mail';
-import type { DeleteEmailsRequest, PurgeRequest } from '../backend';
-import type { DeleteMailOutcome, DeleteMailResult, PurgeDeletedItemsResult } from '../types';
+// Deleting mail.
+import { psArray, psBool, psInt, runPowerShellJson } from './run';
+import { accountScript, DELIVERY_STORE_PS } from './scripts';
+import { ITEM_FAILURE_PS, itemFailures, record, str, toArray } from './json';
+import { PROTECTED_ROOTS, protectedMailMessage } from '../mail';
+import type { DeleteEmailsRequest } from '../backend';
+import type { DeleteEmailsResult } from '../types';
 
 /**
  * Delete mail by entry id from anywhere in the account. Delete() moves each item
- * to Deleted Items, so this is recoverable — purgeDeletedItems is what destroys.
+ * to Deleted Items, so this is recoverable.
  *
  * This is the one operation that can reach received mail, and an entry id is an
  * unsafe key for it: a stale or wrong id can resolve to a DIFFERENT message.
@@ -21,14 +21,14 @@ import type { DeleteMailOutcome, DeleteMailResult, PurgeDeletedItemsResult } fro
  *    folder is still received mail), unless `allowProtected`.
  *  - `dryRun` resolves and reports without deleting, so the exact subjects and
  *    folders can be checked before anything happens.
- *  - Every outcome echoes the subject and folder of the item actually resolved.
+ *  - Every email deleted is reported with the subject and folder of the item
+ *    actually resolved, and a refusal names the folder too.
  */
-export async function deleteOutlookEmails(request: DeleteEmailsRequest): Promise<DeleteMailResult> {
+export async function deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}
 $allowProtected = ${psBool(request.allowProtected)}
 $dryRun = ${psBool(request.dryRun)}
-$protectedReason = ${psString(PROTECTED_MAIL_REASON)}
 $protectedIds = @{}
 foreach ($role in @(${PROTECTED_ROOTS.map(psInt).join(', ')})) {
     try { $protectedIds[[string]$store.GetDefaultFolder($role).EntryID] = $true } catch {}
@@ -54,7 +54,8 @@ function Test-InAccountStore($folder) {
     # One store can be named by two id strings; MAPI decides whether they match.
     try { return [bool]$ns.CompareEntryIDs($folderStoreId, $storeId) } catch { return $false }
 }
-$items = @()
+$emails = @()
+$failed = @()
 foreach ($id in ${psArray(request.entryIds)}) {
     $subject = ''
     $folderPath = ''
@@ -69,81 +70,19 @@ foreach ($id in ${psArray(request.entryIds)}) {
         if ($parent -eq $null) { throw "item has no parent folder - refusing to delete" }
         try { $folderPath = [string]$parent.FolderPath } catch {}
         if (-not (Test-InAccountStore $parent)) { throw "item is in another mailbox, not this account - refusing to delete" }
-        if ((Test-UnderProtectedFolder $parent) -and -not $allowProtected) {
-            $items += [PSCustomObject]@{ entryId = $id; subject = $subject; folderPath = $folderPath; status = 'refused'; reason = $protectedReason }
-        } elseif ($dryRun) {
-            $items += [PSCustomObject]@{ entryId = $id; subject = $subject; folderPath = $folderPath; status = 'would-delete'; reason = '' }
-        } else {
-            $it.Delete()
-            $items += [PSCustomObject]@{ entryId = $id; subject = $subject; folderPath = $folderPath; status = 'deleted'; reason = '' }
-        }
+        if ((Test-UnderProtectedFolder $parent) -and -not $allowProtected) { throw "${protectedMailMessage('$folderPath')}" }
+        if (-not $dryRun) { $it.Delete() }
+        $emails += [PSCustomObject]@{ entryId = $id; subject = $subject; folderPath = $folderPath }
     } catch {
-        $items += [PSCustomObject]@{ entryId = $id; subject = $subject; folderPath = $folderPath; status = 'failed'; reason = $_.Exception.Message }
+        ${ITEM_FAILURE_PS}
     }
 }
-ConvertTo-Json -Depth 3 -InputObject @($items)
+ConvertTo-Json -Depth 3 -InputObject ([PSCustomObject]@{ emails = @($emails); failed = @($failed) })
 `, 'scan');
-    const items: DeleteMailOutcome[] = toArray(output).map(row => {
-        const e = record(row);
-        return {
-            entryId: str(e.entryId),
-            subject: str(e.subject),
-            folderPath: str(e.folderPath),
-            status: deleteStatus(str(e.status)),
-            reason: str(e.reason),
-        };
-    });
-    return deleteMailResult(request.dryRun, items);
-}
-
-/**
- * Permanently remove items from the account's Deleted Items. The ONE irreversible
- * operation here, which is why it is folder-scoped rather than keyed on ids: it
- * can only ever destroy what was already thrown away.
- *
- * Walks backwards, since deleting shifts the collection and a forward walk would
- * skip every other item.
- */
-export async function purgeDeletedItems(request: PurgeRequest): Promise<PurgeDeletedItemsResult> {
-    const output = await runPowerShellJson(`${accountScript(request.account)}
-${DELIVERY_STORE_PS}
-$folder = $store.GetDefaultFolder(${psInt(FolderId.DeletedItems)})
-$olderThanDays = ${psInt(request.olderThanDays)}
-$dryRun = ${psBool(request.dryRun)}
-${cutoffScript(request.olderThanDays)}
-$matched = 0
-$purged = 0
-$kept = 0
-$failed = 0
-# Bound once: each $folder.Items is a COM call that builds a fresh collection.
-$folderItems = $folder.Items
-for ($i = $folderItems.Count; $i -ge 1; $i--) {
-    $it = $null
-    try { $it = $folderItems.Item($i) } catch { continue }
-    $stamp = $null
-    foreach ($property in @('ReceivedTime', 'LastModificationTime', 'CreationTime')) {
-        try { $stamp = $it.$property; if ($stamp -ne $null) { break } } catch {}
-    }
-    if ($olderThanDays -gt 0 -and $stamp -ne $null -and $stamp -gt $cutoff) { $kept++; continue }
-    $matched++
-    if ($dryRun) { continue }
-    try { $it.Delete(); $purged++ } catch { $failed++ }
-}
-ConvertTo-Json -Compress -InputObject ([PSCustomObject]@{
-    folderPath = [string]$folder.FolderPath
-    matched    = $matched
-    purged     = $purged
-    kept       = $kept
-    failed     = $failed
-})
-`, 'purge');
     const e = record(output);
-    return {
-        folderPath: str(e.folderPath),
-        dryRun: request.dryRun,
-        matched: num(e.matched),
-        purged: num(e.purged),
-        kept: num(e.kept),
-        failed: num(e.failed),
-    };
+    const emails = toArray(e.emails).map(row => {
+        const email = record(row);
+        return { entryId: str(email.entryId), subject: str(email.subject), folderPath: str(email.folderPath) };
+    });
+    return { deleted: request.dryRun ? 0 : emails.length, emails, failed: itemFailures(e.failed) };
 }

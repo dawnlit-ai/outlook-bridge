@@ -4,8 +4,8 @@ import { accountScript, itemLookupScript, SENDER_SMTP_PS } from './scripts';
 import { WORD_SECTION_ANCHOR } from '../shared/replyBody';
 import { failureTag } from '../errors';
 import { record, str } from './json';
-import type { Disposition, ReplyRequest, SendRequest } from '../backend';
-import type { ReplyEmailResult, SendEmailResult } from '../types';
+import type { ReplyRequest, SendRequest } from '../backend';
+import type { ComposeAs, ReplyEmailResult, SendEmailResult } from '../types';
 
 /**
  * Set the sending account through IDispatch reflection.
@@ -31,13 +31,13 @@ function sendUsingAccount(variable: string): string {
  * What to do with a composed item. `Display()` only shows a compose window and
  * never files the item, so a windowless draft has to `Save()` into Drafts.
  */
-function dispose(variable: string, disposition: Disposition): string {
-    switch (disposition) {
+function dispose(variable: string, as: ComposeAs): string {
+    switch (as) {
         case 'send':
             return `$${variable}.Send()`;
-        case 'display':
+        case 'window':
             return `$${variable}.Display()`;
-        case 'save':
+        case 'draft':
             return `$${variable}.Save()`;
     }
 }
@@ -48,19 +48,19 @@ function recipientLine(entries: readonly string[]): string {
 }
 
 /**
- * Send, display or file a new email. Only a filed draft reports an id: a sent
- * item has left for the Outbox, and a displayed one is saved nowhere yet. The
+ * Send, show or file a new email. Only a filed draft reports an id: a sent
+ * item has left for the Outbox, and a shown one is saved nowhere yet. The
  * id is read after `Save()`, which is what assigns it — the EntryID the
- * draft then keeps, and the one listOutlookDrafts reports.
+ * draft then keeps, and the one listDrafts reports.
  */
-export async function sendOutlookEmail(request: SendRequest): Promise<SendEmailResult> {
+export async function sendEmail(request: SendRequest): Promise<SendEmailResult> {
     // The body goes through a file: inline, a large email bloats the script and
     // every error that carries it.
     const body = scriptInput('email-body', request.htmlBody);
     const attach = request.attachments
         .map(file => `[void]$mail.Attachments.Add(${psString(file)})`)
         .join('\n');
-    const draftEntryId = request.disposition === 'save' ? '[string]$mail.EntryID' : "''";
+    const draftEntryId = request.as === 'draft' ? '[string]$mail.EntryID' : "''";
     try {
         const output = await runPowerShellJson(`${accountScript(request.account)}
 $mail = $outlook.CreateItem(0)
@@ -71,7 +71,7 @@ $mail.BCC = ${recipientLine(request.bcc)}
 $mail.Subject = ${psString(request.subject)}
 $mail.HTMLBody = [IO.File]::ReadAllText(${psString(body.path)}, [Text.Encoding]::UTF8)
 ${attach}
-${dispose('mail', request.disposition)}
+${dispose('mail', request.as)}
 ConvertTo-Json -Compress @{ draftEntryId = ${draftEntryId} }
 `, 'standard');
         return { draftEntryId: str(record(output).draftEntryId) };
@@ -85,9 +85,9 @@ ConvertTo-Json -Compress @{ draftEntryId = ${draftEntryId} }
  * filed as a draft reports its EntryID, read after `Save()` assigns it, as a
  * new email's does.
  */
-export async function replyOutlookEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
+export async function replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
     const insert = scriptInput('reply-insert', request.html);
-    const draftEntryId = request.disposition === 'save' ? '[string]$reply.EntryID' : "''";
+    const draftEntryId = request.as === 'draft' ? '[string]$reply.EntryID' : "''";
     try {
         const output = await runPowerShellJson(`${accountScript(request.account)}
 ${itemLookupScript(request.email)}
@@ -107,7 +107,7 @@ $reply.HTMLBody = $html.Insert($at, $insertHtml)
 $to = [string]$reply.To
 $subject = [string]$reply.Subject
 ${SENDER_SMTP_PS}
-${dispose('reply', request.disposition)}
+${dispose('reply', request.as)}
 ConvertTo-Json -Compress @{ to = $to; subject = $subject; repliedToSender = $senderSmtp; draftEntryId = ${draftEntryId} }
 `, 'standard');
         const result = record(output);

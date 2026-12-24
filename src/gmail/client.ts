@@ -5,14 +5,7 @@
 // with no answer may have gone, and must not go twice.
 import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
-import {
-    AbortedError,
-    GmailApiError,
-    NotFoundError,
-    OutlookError,
-    PermissionDeniedError,
-    TimeoutError
-} from '../errors';
+import { hasCode, OutlookError } from '../errors';
 import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
@@ -144,7 +137,7 @@ function googleError(body: unknown, status: number): GoogleError {
  * Whether an operation was ended before its work was, by its caller or by its time
  * running out. A batch stops at that, where one bad item is only reported.
  */
-export const isCutOff = (error: unknown): boolean => error instanceof AbortedError || error instanceof TimeoutError;
+export const isCutOff = (error: unknown): boolean => hasCode(error, 'ABORTED') || hasCode(error, 'TIMEOUT');
 
 /** One operation's requests to one mailbox, sharing a time budget. */
 export class GmailSession {
@@ -263,13 +256,11 @@ export class GmailSession {
                     await this.backOff(attempt);
                     continue;
                 }
-                throw new GmailApiError({
-                    status: 0,
-                    reason: '',
-                    request,
-                    message: `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : MAY_HAVE_GONE}`,
-                    cause: error,
-                });
+                throw new OutlookError(
+                    'API_FAILED',
+                    `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : MAY_HAVE_GONE}`,
+                    { status: 0, reason: '', request, cause: error },
+                );
             }
             if (response.ok) return body as T;
 
@@ -291,13 +282,13 @@ export class GmailSession {
                 continue;
             }
             if (response.status === 404) {
-                throw new NotFoundError('email', `No email in ${this.account} has that id. It may have been deleted.`);
+                throw new OutlookError('NOT_FOUND', `No email in ${this.account} has that id. It may have been deleted.`, { kind: 'email' });
             }
             if (!busy && (response.status === 401 || response.status === 403)) {
-                throw new PermissionDeniedError(`Google refused access to ${this.account}: ${message}`);
+                throw new OutlookError('PERMISSION_DENIED', `Google refused access to ${this.account}: ${message}`);
             }
             const unsure = !repeatable && response.status >= 500 ? MAY_HAVE_GONE : '';
-            throw new GmailApiError({ status: response.status, reason, request, message: message + unsure });
+            throw new OutlookError('API_FAILED', message + unsure, { status: response.status, reason, request });
         }
     }
 
@@ -353,13 +344,12 @@ export class GmailSession {
     private cutOff(request: string, after = ''): OutlookError {
         const callers = getConfig().signal;
         if (callers?.aborted) {
-            return new AbortedError('gmail', callers.reason, `gmail run was aborted by the caller${after}.`);
+            return new OutlookError('ABORTED', `gmail run was aborted by the caller${after}.`, {
+                runner: 'gmail', cause: callers.reason,
+            });
         }
-        return new TimeoutError({
-            runner: 'gmail',
-            timeoutMs: this.timeoutMs,
-            script: request,
-            message: `gmail run exceeded its ${this.timeoutMs}ms budget and was killed${after}.`,
+        return new OutlookError('TIMEOUT', `gmail run exceeded its ${this.timeoutMs}ms budget and was killed${after}.`, {
+            runner: 'gmail', script: request, timeoutMs: this.timeoutMs,
         });
     }
 }

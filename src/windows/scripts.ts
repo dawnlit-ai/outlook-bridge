@@ -7,7 +7,8 @@
 import { psArray, psBool, psInt, psString } from './run';
 import { failureTag } from '../errors';
 import { MAILBOX_ROOT } from '../mail';
-import type { EmailLocator, MailFolderRef } from '../types';
+import type { MailFolderRef } from '../backend';
+import type { EmailLocator } from '../types';
 
 /**
  * Open the MAPI session, binding `$outlook` and `$ns`.

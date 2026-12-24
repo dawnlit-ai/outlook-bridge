@@ -35,27 +35,26 @@ function probeCases() {
     const escapedProbe = PROBE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const outlook = createOperations(windowsBackend);
     return {
-        getOutlookAccounts: () => outlook.getOutlookAccounts(),
-        sendOutlookEmail: () => outlook.sendOutlookEmail({
-            emailAccount: PROBE,
+        getAccounts: () => outlook.getAccounts(),
+        sendEmail: () => outlook.sendEmail(PROBE, {
             to: [`"${PROBE.replace(/"/g, '')}" <a@example.com>`, 'b@example.com'],
             cc: PROBE,
             bcc: 'c@example.com',
             subject: PROBE,
             htmlBody: `<p>${PROBE}</p>`,
             attachments: [attachment],
-            openDraftWindow: false,
+            as: 'draft',
         }),
-        replyOutlookEmail: () => outlook.replyOutlookEmail({
-            emailAccount: PROBE, ...EMAIL, htmlBody: `<p>${PROBE}</p>`, replyAll: true, sendImmediately: true,
+        replyToEmail: () => outlook.replyToEmail(PROBE, EMAIL, {
+            htmlBody: `<p>${PROBE}</p>`, replyAll: true, as: 'send',
         }),
-        readInboxEmails: () => outlook.readInboxEmails(PROBE, {
+        listEmails: () => outlook.listEmails(PROBE, {
             folder: `Inbox\\${PROBE}`,
             daysBack: 7,
             limit: 5,
             previewChars: 100
         }),
-        readInboxEmailsSentItems: () => outlook.readInboxEmails(PROBE, {folder: 'Sent Items', previewChars: 0}),
+        listEmailsSentItems: () => outlook.listEmails(PROBE, {folder: 'Sent Items', previewChars: 0}),
         searchInboxByFilter: () => outlook.searchInboxByFilter(PROBE, {
             daysBack: 14,
             subjectLike: `*${PROBE}*`,
@@ -68,20 +67,17 @@ function probeCases() {
         }),
         readSelectedEmail: () => outlook.readSelectedEmail(),
         readEmailBody: () => outlook.readEmailBody(EMAIL),
-        openOutlookEmail: () => outlook.openOutlookEmail(PROBE),
+        openEmail: () => outlook.openEmail(PROBE),
         listInboxFolders: () => outlook.listInboxFolders(PROBE, {maxDepth: 3}),
         listMailboxFolders: () => outlook.listInboxFolders(PROBE, {maxDepth: 3, from: 'mailbox'}),
-        moveOutlookEmails: () => outlook.moveOutlookEmails(PROBE, [PROBE, 'other'], `Clients\\${PROBE}`, {createIfMissing: true}),
-        listOutlookDrafts: () => outlook.listOutlookDrafts(PROBE, {limit: 10, previewChars: 50}),
+        moveEmails: () => outlook.moveEmails(PROBE, [PROBE, 'other'], `Clients\\${PROBE}`, {createIfMissing: true}),
+        listDrafts: () => outlook.listDrafts(PROBE, {limit: 10, previewChars: 50}),
         sendDrafts: () => outlook.sendDrafts(PROBE, [PROBE]),
-        sendAllDrafts: () => outlook.sendAllDrafts(PROBE),
-        deleteOutlookDrafts: () => outlook.deleteOutlookDrafts(PROBE, [PROBE]),
-        deleteOutlookEmails: () => outlook.deleteOutlookEmails(PROBE, [PROBE], {allowProtected: true}),
-        purgeDeletedItems: () => outlook.purgeDeletedItems(PROBE, {olderThanDays: 30, dryRun: true}),
+        deleteDrafts: () => outlook.deleteDrafts(PROBE, [PROBE]),
+        deleteEmails: () => outlook.deleteEmails(PROBE, [PROBE], {allowProtected: true}),
         saveEmailAttachments: () => outlook.saveEmailAttachments(EMAIL, [PROBE, 'b.pdf'], {destDir}),
-        cleanUndeliverableEmails: () => outlook.cleanUndeliverableEmails(PROBE, {daysBack: 10, dryRun: false}),
-        collectBouncedRecipients: () => outlook.collectBouncedRecipients(PROBE, {includeDeletedItems: true}),
-        readSentRecipientGroups: () => outlook.readSentRecipientGroups(PROBE, {limit: 5}),
+        listBounces: () => outlook.listBounces(PROBE, {daysBack: 10}),
+        readBounceReport: () => outlook.readBounceReport(PROBE),
         readTemplateEmails: () => outlook.readTemplateEmails(PROBE, {
             folder: PROBE,
             subject: PROBE,
@@ -93,7 +89,6 @@ function probeCases() {
             htmlBody: '<p>x</p>',
             folder: PROBE
         }),
-        editEmailTemplate: () => outlook.editEmailTemplate(PROBE, '<p>x</p>'),
     };
 }
 
@@ -145,9 +140,7 @@ test('every Windows script parses, and caller text never reaches an expandable s
     const generated = [];
     for (const [name, operation] of Object.entries(probeCases())) {
         const {scripts, error} = await captureScripts(run, ['runPowerShell', 'runPowerShellJson'], operation);
-        // editEmailTemplate finds no saved output when its run is stubbed; any
-        // other operation failing means it never built its script.
-        if (error && !(name === 'editEmailTemplate' && error.code === 'NOT_FOUND')) throw error;
+        if (error) throw error;
         assert.ok(scripts.length > 0, `${name} generated no script`);
         for (const body of scripts) generated.push({name, script: run.buildScript(body)});
     }
@@ -178,10 +171,10 @@ test('the probe round-trips through psString exactly', {skip}, () => {
 
 test('a filed draft reports the EntryID Save() gave it; a sent or shown email reports none', async () => {
     const outlook = createOperations(windowsBackend);
-    const base = {emailAccount: 'someone@example.com', to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>'};
+    const base = {to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>'};
     let result;
     const filed = await captureScripts(run, ['runPowerShellJson'], async () => {
-        result = await outlook.sendOutlookEmail({...base, openDraftWindow: false});
+        result = await outlook.sendEmail('someone@example.com', {...base, as: 'draft'});
     }, [{draftEntryId: '00000000ABCDEF'}]);
     if (filed.error) throw filed.error;
     assert.deepEqual(result, {draftEntryId: '00000000ABCDEF'});
@@ -191,9 +184,9 @@ test('a filed draft reports the EntryID Save() gave it; a sent or shown email re
         'the id exists only once the draft is saved',
     );
 
-    for (const flags of [{sendImmediately: true}, {}]) {
+    for (const how of [{as: 'send'}, {as: 'window'}, {}]) {
         const other = await captureScripts(run, ['runPowerShellJson'], async () => {
-            result = await outlook.sendOutlookEmail({...base, ...flags});
+            result = await outlook.sendEmail('someone@example.com', {...base, ...how});
         });
         if (other.error) throw other.error;
         assert.deepEqual(result, {draftEntryId: ''});
@@ -206,7 +199,7 @@ test('a move reports each email\'s new EntryID, read off the item Move() returns
     const outlook = createOperations(windowsBackend);
     let result;
     const moved = await captureScripts(run, ['runPowerShellJson'], async () => {
-        result = await outlook.moveOutlookEmails('someone@example.com', ['OLD1', 'GONE'], 'Archive');
+        result = await outlook.moveEmails('someone@example.com', ['OLD1', 'GONE'], 'Archive');
     }, [{
         folderPath: '\\\\someone@example.com\\Inbox\\Archive',
         folderCreated: false,
@@ -229,7 +222,7 @@ test('a move reports each email\'s new EntryID, read off the item Move() returns
 test('a draft batch reads back the count its script reports, for either verb', async () => {
     const outlook = createOperations(windowsBackend);
     const failed = [{entryId: 'E2', subject: 'Stuck', error: 'draft is not bound to someone@example.com'}];
-    const verbs = [['sendDrafts', 'Send', 'sent'], ['deleteOutlookDrafts', 'Delete', 'deleted']];
+    const verbs = [['sendDrafts', 'Send', 'sent'], ['deleteDrafts', 'Delete', 'deleted']];
     for (const [operation, method, key] of verbs) {
         let result;
         const {scripts, error} = await captureScripts(run, ['runPowerShellJson'], async () => {
@@ -244,10 +237,10 @@ test('a draft batch reads back the count its script reports, for either verb', a
 
 test('a filed reply reports the EntryID Save() gave it; a sent or shown reply reports none', async () => {
     const outlook = createOperations(windowsBackend);
-    const base = {emailAccount: 'someone@example.com', entryId: '00000000E1', htmlBody: '<p>x</p>'};
+    const base = {htmlBody: '<p>x</p>'};
     let result;
     const filed = await captureScripts(run, ['runPowerShellJson'], async () => {
-        result = await outlook.replyOutlookEmail({...base, openDraftWindow: false});
+        result = await outlook.replyToEmail('someone@example.com', '00000000E1', {...base, as: 'draft'});
     }, [{to: 'Jo', subject: 'RE: Rates', repliedToSender: 'jo@x.com', draftEntryId: '00000000ABCDEF'}]);
     if (filed.error) throw filed.error;
     assert.equal(result.draftEntryId, '00000000ABCDEF');
@@ -257,12 +250,85 @@ test('a filed reply reports the EntryID Save() gave it; a sent or shown reply re
         'the id exists only once the reply is saved',
     );
 
-    for (const flags of [{sendImmediately: true}, {}]) {
+    for (const how of [{as: 'send'}, {as: 'window'}, {}]) {
         const other = await captureScripts(run, ['runPowerShellJson'], async () => {
-            result = await outlook.replyOutlookEmail({...base, ...flags});
+            result = await outlook.replyToEmail('someone@example.com', '00000000E1', {...base, ...how});
         }, [{to: 'Jo', subject: 'RE: Rates', repliedToSender: 'jo@x.com', draftEntryId: ''}]);
         if (other.error) throw other.error;
         assert.equal(result.draftEntryId, '');
         assert.doesNotMatch(other.scripts[0], /\$reply\.EntryID/);
     }
+});
+
+/** Run an operation on canned output, returning its result and the scripts it generated. */
+async function decode(operation, responses) {
+    let result;
+    const {scripts, error} = await captureScripts(run, ['runPowerShellJson'], async () => {
+        result = await operation(createOperations(windowsBackend));
+    }, responses);
+    if (error) throw error;
+    return {result, scripts};
+}
+
+const b64 = text => Buffer.from(text, 'utf8').toString('base64');
+
+test('every reader decodes the same row into the same email', async () => {
+    const row = {
+        entryId: 'E1', storeId: 'S1', folderPath: '\\\\me@x.com\\Inbox', subject: 'Rates', senderName: 'Jo Doe',
+        senderEmail: 'jo@x.com', receivedTime: '2026-08-01 09:30', attachmentNames: ['a.pdf', ''],
+        body: b64('Agréé – “ok”.\r\n\r\n-----Original Message-----\r\nFrom: us'),
+    };
+    const email = {...row, body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: us'};
+    // ConvertTo-Json unwraps a list of one, so the listings are given it that way.
+    for (const read of [o => o.listEmails('me@x.com'), o => o.searchInboxByFilter('me@x.com')]) {
+        assert.deepEqual((await decode(read, [row])).result, [email]);
+    }
+    for (const read of [o => o.readEmailBody({entryId: 'E1', storeId: 'S1'}), o => o.readSelectedEmail()]) {
+        const {result, scripts} = await decode(read, [row]);
+        assert.deepEqual(result, email);
+        assert.match(scripts[0], /\$storeId = \[string\]\$item\.Parent\.Store\.StoreID/, 'the store it is in, not one it was asked for by');
+    }
+});
+
+test('a listing asked for no text reads none', async () => {
+    const {result, scripts} = await decode(o => o.listEmails('me@x.com', {previewChars: 0}), [{
+        entryId: 'E1',
+        body: ''
+    }]);
+    assert.match(scripts[0], /\$previewChars = 0\n/);
+    assert.match(scripts[0], /if \(\$previewChars -gt 0\) \{\s+try \{ \$bodyRaw = \[string\]\$item\.Body \} catch \{\}/);
+    assert.deepEqual([result[0].body, result[0].quoted], ['', '']);
+});
+
+test('a delete reports what went, or in a dry run would, and each failure beside why', async () => {
+    const output = {
+        emails: [{entryId: 'E1', subject: 'Old', folderPath: '\\\\me@x.com\\Archive'}],
+        failed: {
+            entryId: 'E2',
+            subject: 'Kept',
+            error: 'received or sent mail, in \\\\me@x.com\\Inbox - pass allowProtected to delete it'
+        },
+    };
+    const {result} = await decode(o => o.deleteEmails('me@x.com', ['E1', 'E2']), [output]);
+    assert.deepEqual(result, {deleted: 1, emails: output.emails, failed: [output.failed]});
+    const dry = await decode(o => o.deleteEmails('me@x.com', ['E1', 'E2'], {dryRun: true}), [output]);
+    assert.deepEqual(dry.result, {...result, deleted: 0});
+});
+
+test('bounces are listed from the Inbox alone, and for the report from Deleted Items too', async () => {
+    const bounce = {
+        entryId: 'B1', subject: 'Undeliverable: x', senderName: 'postmaster', senderEmail: 'postmaster@x.com',
+        receivedTime: '2026-08-02 10:00', matchedReason: 'Non-delivery report (NDR)', failedRecipients: 'gone@a.com',
+    };
+    const listed = await decode(o => o.listBounces('me@x.com'), [bounce]);
+    assert.deepEqual(listed.result, [{...bounce, failedRecipients: ['gone@a.com']}]);
+    assert.match(listed.scripts[0], /\$scanFolders \+= \$store\.GetDefaultFolder\(6\)/);
+    assert.doesNotMatch(listed.scripts[0], /GetDefaultFolder\(3\)/);
+    assert.doesNotMatch(listed.scripts[0], /\.Delete\(\)|\.Move\(/, 'nothing is changed');
+
+    const {result, scripts} = await decode(o => o.readBounceReport('me@x.com'), [
+        [bounce], [{entryId: 'S1', subject: 'x', sentOn: '2026-08-02 09:59', recipients: ['gone@a.com', 'ok@a.com']}],
+    ]);
+    assert.match(scripts[0], /try \{ \$scanFolders \+= \$store\.GetDefaultFolder\(3\) \} catch \{\}/);
+    assert.deepEqual(result.sends.map(send => [send.entryId, send.failedRecipients, send.allFailed]), [['S1', ['gone@a.com'], false]]);
 });

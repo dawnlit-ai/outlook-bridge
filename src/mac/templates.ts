@@ -1,5 +1,5 @@
 // Template emails: ordinary mail items kept in a mailbox folder and reused as
-// email bodies, plus the compose-window editor for one.
+// email bodies.
 //
 // Outlook for Mac serves a message's HTML through `content` — the same thing
 // COM's HTMLBody returns — which is what makes templates portable between the
@@ -23,7 +23,6 @@ import {
     folderChainSnippet,
     macFolderPath,
     messageByIdSnippet,
-    openWindowSnippet,
     resolveMacAccount,
     rootFolderSnippet,
 } from './scripts';
@@ -33,10 +32,8 @@ import {
     TEMPLATE_PREVIEW_CHARS,
     TEMPLATE_SEARCH_DEPTH,
 } from '../shared/templateLimits';
-import { readProfileAccounts } from './profile';
 import { findTemplateMarkers } from '../templateBody';
-import { NotFoundError } from '../errors';
-import type { EditTemplateRequest, ReadTemplatesRequest, SaveTemplateRequest } from '../backend';
+import type { ReadTemplatesRequest, SaveTemplateRequest } from '../backend';
 import type { SaveTemplateResult, TemplateEmail, TemplateFolderResult } from '../types';
 
 /** A template body without its embedded images — see EMBEDDED_IMAGE_SOURCE. */
@@ -217,108 +214,4 @@ end tell`, 'standard'));
         folderPath: macFolderPath(request.account, field(parts, 0) || request.folder, []),
         folderCreated: boolField(parts, 1),
     };
-}
-
-/**
- * Open a compose window pre-filled with the HTML, wait for it to close, and
- * return the saved draft's HTML. On macOS the edit is kept by answering
- * Outlook's own "save this message?" prompt on close.
- *
- * Only the saved draft is read: the message's `content` while its window is open
- * is not what has been typed there. Outlook files a draft with no recipients in On
- * My Computer's Drafts, or else in a mailbox's, so every Drafts folder is looked
- * in, those of the mailboxes it publishes no account object for by their ids (see
- * profile.ts). A draft that was there before is never taken for the edit, nor is the
- * message as it was made, which Outlook keeps there when the window is closed unsaved.
- */
-export async function editEmailTemplate(request: EditTemplateRequest): Promise<string> {
-    const subject = `${request.label} - Save and close when done`;
-    const profiled = (await readProfileAccounts()).flatMap(account => account.folderIds.drafts ?? []);
-    const saved = await runOsaScript(`tell application "Microsoft Outlook"
-    set editSubject to ${asString(subject)}
-    set draftsIds to {${profiled.map(id => asInt(id)).join(', ')}}
-    try
-        set end of draftsIds to id of drafts
-    end try
-    try
-        repeat with a in (exchange accounts & imap accounts & pop accounts)
-            try
-                set end of draftsIds to id of (drafts of a)
-            end try
-        end repeat
-    end try
-    set knownIds to {}
-    repeat with f in draftsIds
-        try
-            set knownIds to knownIds & (id of every message of mail folder id (contents of f))
-        end try
-    end repeat
-    set draftMsg to make new outgoing message with properties {subject:editSubject, content:${asString(request.html)}}
-    set startHtml to (content of draftMsg) as string
-${openWindowSnippet('draftMsg', '    ')}
-    if draftWinId is missing value then
-        try
-            delete draftMsg
-        end try
-        error "Outlook opened no window to edit the template in."
-    end if
-    activate
-end tell
-
--- Asked of a closed Outlook, anything below would open it again.
-repeat while application "Microsoft Outlook" is running
-    tell application "Microsoft Outlook" to set openIds to id of every window
-    if openIds does not contain draftWinId then exit repeat
-    delay 0.5
-end repeat
-if application "Microsoft Outlook" is not running then return ""
-
-tell application "Microsoft Outlook"
-    set savedHtml to ""
-    set newestId to 0
-    set editIds to {}
-    -- Saving is not instant, so Drafts is watched for a few seconds.
-    repeat 20 times
-        repeat with f in draftsIds
-            set folderIds to {}
-            try
-                set folderIds to id of every message of mail folder id (contents of f)
-            end try
-            repeat with anId in folderIds
-                set theId to contents of anId
-                if knownIds does not contain theId then
-                    set subj to ""
-                    try
-                        set subj to (subject of message id theId) as string
-                    end try
-                    if theId is composedId or subj is editSubject then set end of editIds to theId
-                end if
-            end repeat
-        end repeat
-        if (count of editIds) > 0 then exit repeat
-        delay 0.25
-    end repeat
-    -- The newest is the last save. Every one is removed, so none pile up.
-    repeat with anId in editIds
-        set theId to contents of anId
-        if theId > newestId then
-            set newestId to theId
-            set savedHtml to (content of message id theId) as string
-        end if
-    end repeat
-    repeat with anId in editIds
-        try
-            delete message id (contents of anId)
-        end try
-    end repeat
-    -- A change of capitals alone is a change.
-    considering case
-        if savedHtml is startHtml then return ""
-    end considering
-    return my sanitize(savedHtml)
-end tell`, 'interactive');
-    if (!saved) {
-        throw new NotFoundError('template', 'No template was saved. Save the draft before closing the window.');
-    }
-    return saved;
 }

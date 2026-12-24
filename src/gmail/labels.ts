@@ -4,9 +4,9 @@
 // shown inside `A`. Outlook shows those labels as a folder tree, with the ones
 // named `INBOX/…` under the Inbox and every other beside it. This builds the same
 // tree, so a folder path means the same mail whichever way it is read.
-import { NotFoundError } from '../errors';
+import { OutlookError } from '../errors';
 import { FolderId, MAILBOX_ROOT } from '../mail';
-import type { MailFolderRef } from '../types';
+import type { MailFolderRef } from '../backend';
 import { type GmailSession, QUOTA_COST } from './client';
 
 interface GmailLabel {
@@ -116,7 +116,7 @@ export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string):
     if (!folder && root && root !== top && ref.segments.length === 1) folder = searchBelow(root, ref.segments[0], 3);
     if (!folder || folder === top) {
         const names = reached.children.map(f => f.name).join(', ') || '(none)';
-        throw new NotFoundError('folder', `Folder '${label}' not found in ${top.name}. Folders under '${reached.name}': ${names}`);
+        throw new OutlookError('NOT_FOUND', `Folder '${label}' not found in ${top.name}. Folders under '${reached.name}': ${names}`, { kind: 'folder' });
     }
     return folder;
 }

@@ -3,41 +3,30 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+/** An email as a backend reads one, blank but for what is given. */
+function rawEmail(fields = {}) {
+    return {
+        entryId: '1', storeId: '', folderPath: '', subject: '', senderName: '', senderEmail: '', receivedTime: '',
+        attachmentNames: [], body: '', ...fields,
+    };
+}
+
 /** Every method a backend implements, with a plausible empty answer. */
 const BACKEND_DEFAULTS = {
-    getOutlookAccounts: () => [],
-    sendOutlookEmail: () => ({draftEntryId: ''}),
-    replyOutlookEmail: () => ({to: '', subject: '', repliedToSender: '', draftEntryId: ''}),
-    readInboxEmails: () => [],
+    getAccounts: () => [],
+    listEmails: () => [],
     searchInboxByFilter: () => [],
-    readSelectedEmail: () => ({
-        entryId: '1',
-        storeId: '',
-        subject: '',
-        senderName: '',
-        senderEmail: '',
-        receivedTime: '',
-        body: '',
-        attachmentNames: []
-    }),
-    readEmailBody: () => ({
-        entryId: '1',
-        subject: '',
-        senderName: '',
-        senderEmail: '',
-        receivedTime: '',
-        body: '',
-        attachmentNames: []
-    }),
-    openOutlookEmail: () => undefined,
+    readEmailBody: () => rawEmail(),
+    readSelectedEmail: () => rawEmail(),
+    openEmail: () => undefined,
+    sendEmail: () => ({draftEntryId: ''}),
+    replyToEmail: () => ({to: '', subject: '', repliedToSender: '', draftEntryId: ''}),
     listInboxFolders: () => [],
-    moveOutlookEmails: () => ({folderPath: '', folderCreated: false, moved: 0, movedEmails: [], failed: []}),
-    listOutlookDrafts: () => ({account: '', foldersScanned: [], count: 0, truncated: false, drafts: []}),
+    moveEmails: () => ({folderPath: '', folderCreated: false, moved: 0, movedEmails: [], failed: []}),
+    deleteEmails: () => ({deleted: 0, emails: [], failed: []}),
+    listDrafts: () => ({account: '', foldersScanned: [], count: 0, truncated: false, drafts: []}),
     sendDrafts: () => ({sent: 0, failed: []}),
-    sendAllDrafts: () => ({sent: 0, failed: []}),
-    deleteOutlookDrafts: () => ({deleted: 0, failed: []}),
-    deleteOutlookEmails: () => ({dryRun: true, deleted: 0, refused: 0, failed: 0, items: []}),
-    purgeDeletedItems: () => ({folderPath: '', dryRun: true, matched: 0, purged: 0, kept: 0, failed: 0}),
+    deleteDrafts: () => ({deleted: 0, failed: []}),
     saveEmailAttachments: request => request.fileNames.map(fileName => ({
         path: path.join(request.destDir, fileName),
         fileName,
@@ -46,17 +35,12 @@ const BACKEND_DEFAULTS = {
         senderEmail: '',
         receivedTime: '',
     })),
-    cleanUndeliverableEmails: request => ({
-        account: request.account, scannedDays: request.daysBack, dryRun: request.dryRun,
-        matchedCount: 0, deletedCount: 0, matched: [], failed: [],
-    }),
-    collectBouncedRecipients: () => [],
+    listBounces: () => [],
     readSentRecipientGroups: () => [],
-    listOutlookSignatures: () => [],
-    readOutlookSignatureHtml: () => '',
+    listSignatures: () => [],
+    readSignatureHtml: () => '',
     readTemplateEmails: () => ({folderFound: true, folderPath: '', templates: [], availableFolders: []}),
     saveTemplateEmail: () => ({folderPath: '', folderCreated: false}),
-    editEmailTemplate: request => request.html,
 };
 
 /**
@@ -123,4 +107,4 @@ function tempFileWith(name, contents = 'x') {
     return file;
 }
 
-module.exports = {fakeBackend, captureScripts, tempDir, tempFileWith};
+module.exports = {fakeBackend, rawEmail, captureScripts, tempDir, tempFileWith};

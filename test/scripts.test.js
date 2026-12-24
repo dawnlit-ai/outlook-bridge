@@ -16,7 +16,7 @@ const {accountScript, itemLookupScript, mailScopeScript} = require('../dist/wind
 const {buildScript, psEscape, psInt} = require('../dist/windows/run.js');
 const {mailFolderRef} = require('../dist/mail.js');
 const {errorFromTaggedMessage} = require('../dist/errors.js');
-const {itemFailurePs, itemFailures} = require('../dist/windows/json.js');
+const {ITEM_FAILURE_PS, itemFailures} = require('../dist/windows/json.js');
 const {EMBEDDED_IMAGE_SOURCE} = require('../dist/shared/templateLimits.js');
 const windowsRun = require('../dist/windows/run.js');
 const {windowsBackend} = require('../dist/windows/index.js');
@@ -69,7 +69,7 @@ test('caller text only ever appears in a single-quoted literal', () => {
 });
 
 test('the Windows failure row names exactly the fields itemFailures reads', () => {
-    const written = [...itemFailurePs('$id').matchAll(/(\w+) = /g)].map(m => m[1]);
+    const written = [...ITEM_FAILURE_PS.matchAll(/(\w+) = /g)].map(m => m[1]);
     assert.deepEqual(written, ['entryId', 'subject', 'error']);
     assert.deepEqual(Object.keys(itemFailures([{}])[0]), written);
 });
@@ -81,10 +81,18 @@ async function windowsScript(operation) {
 }
 
 test('a Windows delete refuses an id that resolved outside the account, before anything is deleted', async () => {
-    const script = await windowsScript(outlook => outlook.deleteOutlookEmails('a@x.com', ['AB'], {allowProtected: true}));
+    const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB'], {allowProtected: true}));
     const guard = script.indexOf('if (-not (Test-InAccountStore $parent)) { throw');
     assert.ok(guard > 0, 'the store check is applied to each item');
     assert.ok(guard < script.indexOf('$it.Delete()'), 'and before the delete, even with allowProtected');
+});
+
+test('a Windows delete refuses received and sent mail by name of its folder, and a dry run deletes nothing', async () => {
+    const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB'], {dryRun: true}));
+    const refusal = script.indexOf('if ((Test-UnderProtectedFolder $parent) -and -not $allowProtected) { throw "received or sent mail, in $folderPath - pass allowProtected');
+    assert.ok(refusal > 0 && refusal < script.indexOf('$it.Delete()'));
+    assert.match(script, /\$dryRun = \$true/);
+    assert.match(script, /if \(-not \$dryRun\) \{ \$it\.Delete\(\) \}/);
 });
 
 test('a Windows template body loses its embedded images whatever their case, as on macOS', async () => {

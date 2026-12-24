@@ -7,7 +7,7 @@
 // where a count belongs. So every value is checked for its type here, every
 // count is made a whole number within its documented range, and the platform
 // code only ever receives values of the shape its script templates assume.
-import { InvalidRequestError } from '../errors';
+import { OutlookError } from '../errors';
 import type { EmailLocator, EmailRef, Recipients } from '../types';
 
 function describe(value: unknown): string {
@@ -19,7 +19,7 @@ function describe(value: unknown): string {
 /** A required parameters object. */
 export function requireObject<T extends object>(value: T | undefined | null, name: string): Partial<T> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-        throw new InvalidRequestError(`${name} must be an object (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be an object (got ${describe(value)}).`);
     }
     return value;
 }
@@ -33,7 +33,7 @@ export function optionsObject<T extends object>(value: T | undefined | null, nam
 /** A required string, trimmed. Blank is an error. */
 export function requiredText(value: unknown, name: string): string {
     if (typeof value !== 'string' || value.trim() === '') {
-        throw new InvalidRequestError(`${name} is required and must be a non-empty string (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} is required and must be a non-empty string (got ${describe(value)}).`);
     }
     return value.trim();
 }
@@ -41,7 +41,7 @@ export function requiredText(value: unknown, name: string): string {
 /** A required string kept exactly as given — content, not an identifier. May be empty. */
 export function requiredContent(value: unknown, name: string): string {
     if (typeof value !== 'string') {
-        throw new InvalidRequestError(`${name} must be a string (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be a string (got ${describe(value)}).`);
     }
     return value;
 }
@@ -57,7 +57,7 @@ export function optionalRegExp(value: unknown, name: string): RegExp | undefined
     if (value === undefined || value === null) return undefined;
     // Checked by tag rather than instanceof, so a RegExp from another realm passes.
     if (Object.prototype.toString.call(value) !== '[object RegExp]') {
-        throw new InvalidRequestError(`${name} must be a RegExp (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be a RegExp (got ${describe(value)}).`);
     }
     return value as RegExp;
 }
@@ -66,7 +66,7 @@ export function optionalRegExp(value: unknown, name: string): RegExp | undefined
 export function optionalText(value: unknown, name: string): string | undefined {
     if (value === undefined || value === null) return undefined;
     if (typeof value !== 'string') {
-        throw new InvalidRequestError(`${name} must be a string (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be a string (got ${describe(value)}).`);
     }
     return value.trim() || undefined;
 }
@@ -75,9 +75,19 @@ export function optionalText(value: unknown, name: string): string | undefined {
 export function flag(value: unknown, name: string, fallback: boolean): boolean {
     if (value === undefined || value === null) return fallback;
     if (typeof value !== 'boolean') {
-        throw new InvalidRequestError(`${name} must be true or false (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be true or false (got ${describe(value)}).`);
     }
     return value;
+}
+
+/** An optional choice from a fixed set; undefined and null take the first. */
+export function choice<T extends string>(value: unknown, name: string, allowed: readonly [T, ...T[]]): T {
+    if (value === undefined || value === null) return allowed[0];
+    const chosen = allowed.find(option => option === value);
+    if (chosen === undefined) {
+        throw new OutlookError('INVALID_REQUEST', `${name} must be one of ${allowed.map(option => `'${option}'`).join(', ')} (got ${describe(value)}).`);
+    }
+    return chosen;
 }
 
 /**
@@ -88,7 +98,7 @@ export function flag(value: unknown, name: string, fallback: boolean): boolean {
 export function count(value: unknown, name: string, fallback: number, min: number, max: number): number {
     if (value === undefined || value === null) return fallback;
     if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new InvalidRequestError(`${name} must be a finite number (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be a finite number (got ${describe(value)}).`);
     }
     return Math.min(max, Math.max(min, Math.floor(value)));
 }
@@ -97,7 +107,7 @@ export function count(value: unknown, name: string, fallback: number, min: numbe
 export function textList(value: unknown, name: string): string[] {
     if (value === undefined || value === null) return [];
     if (!Array.isArray(value)) {
-        throw new InvalidRequestError(`${name} must be an array of strings (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be an array of strings (got ${describe(value)}).`);
     }
     return value.map((item, index) => requiredText(item, `${name}[${index}]`));
 }
@@ -105,11 +115,11 @@ export function textList(value: unknown, name: string): string[] {
 /** A list of names matched exactly as given — attachment file names, say. */
 export function nameList(value: unknown, name: string): string[] {
     if (!Array.isArray(value)) {
-        throw new InvalidRequestError(`${name} must be an array of strings (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be an array of strings (got ${describe(value)}).`);
     }
     return value.map((item, index) => {
         if (typeof item !== 'string' || item.trim() === '') {
-            throw new InvalidRequestError(`${name}[${index}] must be a non-empty string (got ${describe(item)}).`);
+            throw new OutlookError('INVALID_REQUEST', `${name}[${index}] must be a non-empty string (got ${describe(item)}).`);
         }
         return item;
     });
@@ -118,7 +128,7 @@ export function nameList(value: unknown, name: string): string[] {
 /** The entry ids a batch operation acts on. Duplicates are dropped; order is kept. */
 export function entryIdList(value: unknown, name = 'entryIds'): string[] {
     if (!Array.isArray(value)) {
-        throw new InvalidRequestError(`${name} must be an array of entry ids (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be an array of entry ids (got ${describe(value)}).`);
     }
     return [...new Set(value.map((id, index) => requiredText(id, `${name}[${index}]`)))];
 }
@@ -131,19 +141,19 @@ export function emailLocator(email: EmailRef | undefined | null, name = 'email')
         const storeId = optionalText(email.storeId, `${name}.storeId`);
         return storeId ? { entryId, storeId } : { entryId };
     }
-    throw new InvalidRequestError(`${name} must be an entry id or an object with an entryId (got ${describe(email)}).`);
+    throw new OutlookError('INVALID_REQUEST', `${name} must be an entry id or an object with an entryId (got ${describe(email)}).`);
 }
 
 /** A string→string map, e.g. template placeholders. */
 export function stringRecord(value: unknown, name: string): Record<string, string> | undefined {
     if (value === undefined || value === null) return undefined;
     if (typeof value !== 'object' || Array.isArray(value)) {
-        throw new InvalidRequestError(`${name} must be an object of strings (got ${describe(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be an object of strings (got ${describe(value)}).`);
     }
     const out: Record<string, string> = {};
     for (const [key, entry] of Object.entries(value)) {
         if (typeof entry !== 'string') {
-            throw new InvalidRequestError(`${name}.${key} must be a string (got ${describe(entry)}).`);
+            throw new OutlookError('INVALID_REQUEST', `${name}.${key} must be a string (got ${describe(entry)}).`);
         }
         out[key] = entry;
     }
@@ -163,7 +173,7 @@ export function recipientList(value: Recipients | undefined | null, name: string
     const out: string[] = [];
     parts.forEach((part, index) => {
         if (typeof part !== 'string') {
-            throw new InvalidRequestError(`${name}[${index}] must be a string (got ${describe(part)}).`);
+            throw new OutlookError('INVALID_REQUEST', `${name}[${index}] must be a string (got ${describe(part)}).`);
         }
         out.push(...splitAddressList(part));
     });

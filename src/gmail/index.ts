@@ -5,52 +5,40 @@
 // is filed elsewhere, and its `storeId` is the address of the mailbox it is in. A
 // draft's is Gmail's draft id. What Outlook shows in a window opens in the browser.
 import type { Backend } from '../backend';
-import type { BridgeCapability } from '../types';
+import { OutlookError } from '../errors';
 import { saveEmailAttachments } from './attachments';
 import type { GmailAccess } from './client';
 import * as file from './file';
-import { listInboxFolders, readEmailBody, readInboxEmails, searchInboxByFilter } from './read';
+import { listEmails, listInboxFolders, readEmailBody, searchInboxByFilter } from './read';
 import * as send from './send';
 
 export type { GmailAccess } from './client';
 
-/**
- * What a Gmail mailbox has no counterpart for: there is no selected email to ask a
- * browser for, nor a window to edit HTML in, and destroying mail for good needs a
- * permission the rest doesn't.
- */
-type Missing = 'readSelectedEmail' | 'editEmailTemplate' | 'purgeDeletedItems';
-
-type GmailBackend = Omit<Backend, Missing>;
-
-export function gmailBackend(access: GmailAccess): GmailBackend {
+export function gmailBackend(access: GmailAccess): Backend {
     return {
-        getOutlookAccounts: async () => [...await access.accounts()],
-        readInboxEmails: request => readInboxEmails(access, request),
+        getAccounts: async () => [...await access.accounts()],
+        listEmails: request => listEmails(access, request),
         searchInboxByFilter: request => searchInboxByFilter(access, request),
         readEmailBody: email => readEmailBody(access, email),
+        // A browser can't be asked which email it is showing.
+        readSelectedEmail: async () => {
+            throw new OutlookError('NOT_IMPLEMENTED', 'readSelectedEmail is not available for a Gmail mailbox.');
+        },
+        openEmail: email => send.openEmail(access, email),
+        sendEmail: request => send.sendEmail(access, request),
+        replyToEmail: request => send.replyToEmail(access, request),
         listInboxFolders: request => listInboxFolders(access, request),
-        saveEmailAttachments: request => saveEmailAttachments(access, request),
-        openOutlookEmail: email => send.openOutlookEmail(access, email),
-        sendOutlookEmail: request => send.sendOutlookEmail(access, request),
-        replyOutlookEmail: request => send.replyOutlookEmail(access, request),
-        listOutlookDrafts: request => send.listOutlookDrafts(access, request),
+        moveEmails: request => file.moveEmails(access, request),
+        deleteEmails: request => file.deleteEmails(access, request),
+        listDrafts: request => send.listDrafts(access, request),
         sendDrafts: request => send.sendDrafts(access, request),
-        sendAllDrafts: request => send.sendAllDrafts(access, request),
-        deleteOutlookDrafts: request => send.deleteOutlookDrafts(access, request),
-        moveOutlookEmails: request => file.moveOutlookEmails(access, request),
-        deleteOutlookEmails: request => file.deleteOutlookEmails(access, request),
+        deleteDrafts: request => send.deleteDrafts(access, request),
+        saveEmailAttachments: request => saveEmailAttachments(access, request),
+        listBounces: request => file.listBounces(access, request),
+        readSentRecipientGroups: request => file.readSentRecipientGroups(access, request),
+        listSignatures: () => file.listSignatures(access),
+        readSignatureHtml: name => file.readSignatureHtml(access, name),
         readTemplateEmails: request => file.readTemplateEmails(access, request),
         saveTemplateEmail: request => file.saveTemplateEmail(access, request),
-        listOutlookSignatures: () => file.listOutlookSignatures(access),
-        readOutlookSignatureHtml: name => file.readOutlookSignatureHtml(access, name),
-        cleanUndeliverableEmails: request => file.cleanUndeliverableEmails(access, request),
-        collectBouncedRecipients: request => file.collectBouncedRecipients(access, request),
-        readSentRecipientGroups: request => file.readSentRecipientGroups(access, request),
     };
 }
-
-const MISSING: readonly BridgeCapability[] = ['readSelectedEmail', 'editEmailTemplate', 'purgeDeletedItems'] satisfies Missing[];
-
-/** Whether an operation works on a Gmail mailbox. */
-export const worksOnGmail = (operation: BridgeCapability): boolean => !MISSING.includes(operation);

@@ -1,7 +1,7 @@
 // Listing the folders under an Inbox, and filing mail into one.
 import { psArray, psBool, psInt, runPowerShellJson } from './run';
 import { accountScript, DELIVERY_STORE_PS, mailScopeScript } from './scripts';
-import { bool, itemFailurePs, itemFailures, num, record, str, toArray } from './json';
+import { bool, ITEM_FAILURE_PS, itemFailures, num, record, str, toArray } from './json';
 import { FolderId } from '../mail';
 import type { ListFoldersRequest, MoveRequest } from '../backend';
 import type { InboxFolderInfo, MoveEmailsResult } from '../types';
@@ -61,7 +61,7 @@ ConvertTo-Json -Depth 3 -InputObject @($rows)
  * recoverably. Moving rewrites each item's entry id, so the ids passed in are
  * dead afterwards: each one's new id is the EntryID of the item Move() returns.
  */
-export async function moveOutlookEmails(request: MoveRequest): Promise<MoveEmailsResult> {
+export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}
 ${mailScopeScript(request.folder, request.folderLabel, request.createIfMissing)}
@@ -79,7 +79,7 @@ foreach ($id in ${psArray(request.entryIds)}) {
         try { $newId = [string]$filed.EntryID } catch {}
         $movedEmails += [PSCustomObject]@{ entryId = $id; newEntryId = $newId }
     } catch {
-        ${itemFailurePs('$id')}
+        ${ITEM_FAILURE_PS}
     }
 }
 ConvertTo-Json -Depth 3 -InputObject ([PSCustomObject]@{

@@ -4,42 +4,38 @@
 // its output" and the interesting part of each is the script, which reads best
 // beside the rules it encodes. `run.ts` owns running and escaping; `scripts.ts`
 // holds the fragments several features emit.
-import { getOutlookAccounts } from './accounts';
-import { replyOutlookEmail, sendOutlookEmail } from './send';
-import { openOutlookEmail, readEmailBody, readInboxEmails, readSelectedEmail, searchInboxByFilter } from './read';
-import { listInboxFolders, moveOutlookEmails } from './folders';
-import { deleteOutlookDrafts, listOutlookDrafts, sendAllDrafts, sendDrafts } from './drafts';
-import { deleteOutlookEmails, purgeDeletedItems } from './cleanup';
+import { getAccounts } from './accounts';
+import { replyToEmail, sendEmail } from './send';
+import { listEmails, openEmail, readEmailBody, readSelectedEmail, searchInboxByFilter } from './read';
+import { listInboxFolders, moveEmails } from './folders';
+import { deleteDrafts, listDrafts, sendDrafts } from './drafts';
+import { deleteEmails } from './cleanup';
 import { saveEmailAttachments } from './attachments';
-import { cleanUndeliverableEmails, collectBouncedRecipients, readSentRecipientGroups } from './bounces';
-import { listOutlookSignatures, readOutlookSignatureHtml } from './signatures';
-import { editEmailTemplate, readTemplateEmails, saveTemplateEmail } from './templates';
+import { listBounces, readSentRecipientGroups } from './bounces';
+import { listSignatures, readSignatureHtml } from './signatures';
+import { readTemplateEmails, saveTemplateEmail } from './templates';
 import type { Backend } from '../backend';
 
 export const windowsBackend: Backend = {
-    getOutlookAccounts,
-    sendOutlookEmail,
-    replyOutlookEmail,
-    readInboxEmails,
+    getAccounts,
+    listEmails,
     searchInboxByFilter,
-    readSelectedEmail,
     readEmailBody,
-    openOutlookEmail,
+    readSelectedEmail,
+    openEmail,
+    sendEmail,
+    replyToEmail,
     listInboxFolders,
-    moveOutlookEmails,
-    listOutlookDrafts,
+    moveEmails,
+    deleteEmails,
+    listDrafts,
     sendDrafts,
-    sendAllDrafts,
-    deleteOutlookDrafts,
-    deleteOutlookEmails,
-    purgeDeletedItems,
+    deleteDrafts,
     saveEmailAttachments,
-    cleanUndeliverableEmails,
-    collectBouncedRecipients,
+    listBounces,
     readSentRecipientGroups,
-    listOutlookSignatures,
-    readOutlookSignatureHtml,
+    listSignatures,
+    readSignatureHtml,
     readTemplateEmails,
     saveTemplateEmail,
-    editEmailTemplate,
 };

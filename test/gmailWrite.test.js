@@ -201,18 +201,17 @@ test('an attachment keeps its name and bytes', () => {
 test('an email is sent, filed, or filed and opened', async t => {
     const {account, bridge, posts, opened} = setup(t);
     const email = {
-        emailAccount: account,
         to: 'a@example.com; b@example.com',
         cc: 'c@example.com',
         subject: 'Rate 询价',
         htmlBody: '<p>Hi</p>'
     };
 
-    assert.deepEqual(await bridge.sendOutlookEmail({...email, openDraftWindow: false}), {draftEntryId: 'r-1'});
+    assert.deepEqual(await bridge.sendEmail(account, {...email, as: 'draft'}), {draftEntryId: 'r-1'});
     assert.deepEqual(opened, []);
-    assert.deepEqual(await bridge.sendOutlookEmail(email), {draftEntryId: ''});
+    assert.deepEqual(await bridge.sendEmail(account, email), {draftEntryId: ''});
     assert.match(opened[0], /^https:\/\/mail\.google\.com\/mail\/\?authuser=writer\d+%40example\.com#drafts\?compose=1a/);
-    await bridge.sendOutlookEmail({...email, sendImmediately: true});
+    await bridge.sendEmail(account, {...email, as: 'send'});
 
     assert.deepEqual(posts().map(p => p.route), ['drafts', 'drafts', 'messages/send']);
     const sent = posts()[2].email;
@@ -227,12 +226,11 @@ test('a send with no clear answer is never made again; one Google turned away is
         throw new TypeError('fetch failed');
     }, 1]]) {
         const {account, bridge, posts} = setup(t, {answer: r => r.route === 'messages/send' ? failure() : undefined});
-        await assert.rejects(bridge.sendOutlookEmail({
-                emailAccount: account,
+        await assert.rejects(bridge.sendEmail(account, {
                 to: 'a@example.com',
                 subject: 's',
                 htmlBody: 'x',
-                sendImmediately: true
+                as: 'send'
             }),
             error => error.code === 'API_FAILED');
         assert.equal(posts().length, tries);
@@ -241,24 +239,22 @@ test('a send with no clear answer is never made again; one Google turned away is
     const {account, bridge, posts} = setup(t, {
         answer: r => r.route === 'messages/send' && refusals-- > 0 ? new Response('{}', {status: 429}) : undefined,
     });
-    await bridge.sendOutlookEmail({
-        emailAccount: account,
+    await bridge.sendEmail(account, {
         to: 'a@example.com',
         subject: 's',
         htmlBody: 'x',
-        sendImmediately: true
+        as: 'send'
     });
     assert.equal(posts().length, 3);
 });
 
 test('a send cut off once Google has it says it may have gone; one cut off sooner does not', async t => {
     stayAlive(t);
-    const send = ({account, bridge}, options) => bridge.withOptions(options).sendOutlookEmail({
-        emailAccount: account,
+    const send = ({account, bridge}, options) => bridge.withOptions(options).sendEmail(account, {
         to: 'a@example.com',
         subject: 's',
         htmlBody: 'x',
-        sendImmediately: true
+        as: 'send'
     });
     const late = setup(t, {answer: (r, init) => r.route === 'messages/send' ? hang(init) : undefined});
     await assert.rejects(send(late, {timeoutMs: 20}), error => error.code === 'TIMEOUT' && /may have gone/.test(error.message));
@@ -285,16 +281,16 @@ test('a reply stays in its thread, quotes the original with its pictures, and an
     const {account, bridge, posts} = setup(t, {messages: [original]});
     original.payload.headers.find(h => h.name === 'To').value = `${account.toUpperCase()}, "Bo, B" <bo@example.com>`;
     const params = {
-        emailAccount: account,
-        entryId: original.id,
-        storeId: account,
         htmlBody: '<p>Received</p>',
-        openDraftWindow: false
+        as: 'draft'
     };
 
-    assert.deepEqual(await bridge.replyOutlookEmail(params),
+    assert.deepEqual(await bridge.replyToEmail(account, {entryId: original.id, storeId: account}, params),
         {to: 'jo@example.com', subject: 'RE: Pre-alert MBL1', repliedToSender: 'jo@example.com', draftEntryId: 'r-1'});
-    assert.equal((await bridge.replyOutlookEmail({...params, replyAll: true})).to, 'jo@example.com, bo@example.com');
+    assert.equal((await bridge.replyToEmail(account, {entryId: original.id, storeId: account}, {
+        ...params,
+        replyAll: true
+    })).to, 'jo@example.com, bo@example.com');
 
     const [{about, email}, all] = posts();
     assert.deepEqual(about, {message: {threadId: original.threadId}});
@@ -311,12 +307,9 @@ test('quoting an email that never closes what it opens takes no longer than anot
     const original = mail({html: '<body>'.repeat(30_000) + '<style '.repeat(30_000)});
     const {account, bridge} = setup(t, {messages: [original]});
     const startedAt = performance.now();
-    await bridge.replyOutlookEmail({
-        emailAccount: account,
-        entryId: original.id,
-        storeId: account,
+    await bridge.replyToEmail(account, {entryId: original.id, storeId: account}, {
         htmlBody: 'x',
-        openDraftWindow: false
+        as: 'draft'
     });
     assert.ok(performance.now() - startedAt < 1_000);
 });
@@ -329,13 +322,13 @@ test('only the drafts named are sent or binned, by the id they were filed under'
         message: mail({subject: id, labels: ['DRAFT'], headers: {To: 'x@example.com'}})
     }));
     const {account, bridge, posts} = setup(t, {drafts});
-    const listed = await bridge.listOutlookDrafts(account, {limit: 2});
+    const listed = await bridge.listDrafts(account, {limit: 2});
     assert.deepEqual([listed.count, listed.truncated, listed.drafts.map(d => [d.entryId, d.toEmails])],
         [3, true, [['r-a', ['x@example.com']], ['r-b', ['x@example.com']]]]);
     const sent = await bridge.sendDrafts(account, ['r-b', 'someone-elses']);
     assert.equal(sent.sent, 1);
     assert.deepEqual(sent.failed.map(f => f.entryId), ['someone-elses']);
-    assert.deepEqual((await bridge.deleteOutlookDrafts(account, ['r-c'])).deleted, 1);
+    assert.deepEqual((await bridge.deleteDrafts(account, ['r-c'])).deleted, 1);
     assert.deepEqual(posts().map(p => [p.route, p.body]), [
         ['drafts/send', {id: 'r-b'}], [`messages/${drafts[2].message.id}/trash`, undefined],
     ]);
@@ -347,23 +340,23 @@ test('filing swaps the folder an email was in for the new one, and leaves its ot
     const inbox = mail({labels: ['INBOX', 'UNREAD', 'L3']});
     const sent = mail({labels: ['SENT']});
     const {account, bridge} = setup(t, {labels: LABELS(), messages: [inbox, sent]});
-    const result = await bridge.moveOutlookEmails(account, [inbox.id, sent.id, '1a0000000000ffff'], 'Pre-alert');
+    const result = await bridge.moveEmails(account, [inbox.id, sent.id, '1a0000000000ffff'], 'Pre-alert');
     assert.equal(result.folderPath, `\\\\${account}\\Inbox\\Pre-alert`);
     assert.deepEqual(result.movedEmails, [inbox, sent].map(({id}) => ({entryId: id, newEntryId: id})));
     assert.deepEqual(result.failed.map(f => f.entryId), ['1a0000000000ffff']);
     assert.deepEqual(inbox.labelIds, ['UNREAD', 'L3', 'L2']);
     assert.deepEqual(sent.labelIds, ['SENT', 'L2']);
-    await assert.rejects(bridge.moveOutlookEmails(account, [inbox.id], 'Drafts'), error => error.code === 'INVALID_REQUEST');
+    await assert.rejects(bridge.moveEmails(account, [inbox.id], 'Drafts'), error => error.code === 'INVALID_REQUEST');
 });
 
 test('a missing folder is made only when asked, named as Outlook would nest it', async t => {
     const email = mail({});
     const {account, bridge, posts} = setup(t, {labels: LABELS(), messages: [email]});
-    await assert.rejects(bridge.moveOutlookEmails(account, [email.id], 'CARRIER\\ZIM\\2026'), error => error.code === 'NOT_FOUND');
-    const made = await bridge.moveOutlookEmails(account, [email.id], 'CARRIER\\ZIM\\2026', {createIfMissing: true});
+    await assert.rejects(bridge.moveEmails(account, [email.id], 'CARRIER\\ZIM\\2026'), error => error.code === 'NOT_FOUND');
+    const made = await bridge.moveEmails(account, [email.id], 'CARRIER\\ZIM\\2026', {createIfMissing: true});
     assert.deepEqual([made.folderCreated, made.folderPath], [true, `\\\\${account}\\Inbox\\CARRIER\\ZIM\\2026`]);
     assert.deepEqual(posts().filter(p => p.route === 'labels').map(p => p.body.name), ['INBOX/CARRIER/ZIM', 'INBOX/CARRIER/ZIM/2026']);
-    await bridge.moveOutlookEmails(account, [email.id], `\\\\${account}\\Done`, {createIfMissing: true});
+    await bridge.moveEmails(account, [email.id], `\\\\${account}\\Done`, {createIfMissing: true});
     assert.equal(posts().filter(p => p.route === 'labels').at(-1).body.name, 'Done');
 });
 
@@ -371,10 +364,13 @@ test('received and sent mail is not deleted unless allowed, in a folder of the I
     const [filed, sent, template] = [mail({labels: ['L1']}), mail({labels: ['SENT', 'L4']}), mail({labels: ['L4']})];
     const {account, bridge, posts} = setup(t, {labels: LABELS(), messages: [filed, sent, template]});
     const ids = [filed.id, sent.id, template.id];
-    const statuses = async options => (await bridge.deleteOutlookEmails(account, ids, options)).items.map(i => i.status);
-    assert.deepEqual(await statuses({dryRun: true}), ['refused', 'refused', 'would-delete']);
+    const dry = await bridge.deleteEmails(account, ids, {dryRun: true});
+    assert.equal(dry.deleted, 0);
+    assert.deepEqual(dry.emails, [{entryId: template.id, subject: 'Hello', folderPath: `\\\\${account}\\Templates`}]);
+    assert.deepEqual(dry.failed.map(f => f.entryId).sort(), [filed.id, sent.id].sort());
+    assert.ok(dry.failed.some(f => f.error.includes(`in \\\\${account}\\Inbox\\CARRIER\\CMA - pass allowProtected`)));
     assert.equal(posts().length, 0);
-    assert.deepEqual(await statuses(), ['refused', 'refused', 'deleted']);
+    assert.deepEqual(await bridge.deleteEmails(account, ids), {...dry, deleted: 1});
     assert.deepEqual(posts().map(p => p.route), [`messages/${template.id}/trash`]);
 });
 
@@ -388,10 +384,9 @@ test('a batch called off, or out of time, rejects as Outlook’s do, and one bad
     });
     const ids = [first.id, second.id];
     const batches = [
-        b => b.moveOutlookEmails(account, ids, 'Pre-alert'),
-        b => b.deleteOutlookEmails(account, ids, {allowProtected: true}),
-        b => b.cleanUndeliverableEmails(account, {dryRun: false}),
-        b => b.deleteOutlookDrafts(account, ['r-a', 'r-b']),
+        b => b.moveEmails(account, ids, 'Pre-alert'),
+        b => b.deleteEmails(account, ids, {allowProtected: true}),
+        b => b.deleteDrafts(account, ['r-a', 'r-b']),
         b => b.sendDrafts(account, ['r-a', 'r-b']),
     ];
     for (const batch of batches) {
@@ -419,14 +414,13 @@ test('a template is kept in its folder, read back, and signed with Gmail’s sig
     });
     assert.deepEqual([posts()[0].route, posts()[0].about], ['messages', {labelIds: ['L4']}]);
 
-    assert.deepEqual(await bridge.listOutlookSignatures(), [account]);
-    await bridge.sendOutlookEmail({
-        emailAccount: account,
+    assert.deepEqual(await bridge.listSignatures(), [account]);
+    await bridge.sendEmail(account, {
         to: 'a@example.com',
         subject: 's',
         templateSubject: 'RateReply',
         signatureName: account,
-        openDraftWindow: false,
+        as: 'draft',
     });
     assert.equal(partOf(posts().at(-1).email, 'text/html'), '<p>Thanks <b>Ops</b></p>');
 });
@@ -435,11 +429,11 @@ test('a template saved is not sent mail, so a newer copy can take its place', as
     const {account, bridge} = setup(t, {labels: LABELS()});
     await bridge.saveTemplateEmail(account, {subject: 'PreAlertReply', htmlBody: '<p>one</p>'});
     const {templates: [saved]} = await bridge.readTemplateEmails(account, {subject: 'PreAlertReply'});
-    const {items: [outcome]} = await bridge.deleteOutlookEmails(account, [saved.entryId]);
-    assert.deepEqual([outcome.status, outcome.folderPath], ['deleted', `\\\\${account}\\Templates`]);
+    const {deleted, emails: [email]} = await bridge.deleteEmails(account, [saved.entryId]);
+    assert.deepEqual([deleted, email.folderPath], [1, `\\\\${account}\\Templates`]);
 });
 
-test('bounces are matched to what was sent', async t => {
+test('bounces are matched to what was sent, and cleared away by the ids they are listed with', async t => {
     const bounce = mail({
         subject: 'Anything',
         text: 'Your message to bad@example.com failed',
@@ -452,18 +446,22 @@ test('bounces are matched to what was sent', async t => {
     const report = await bridge.readBounceReport(account);
     assert.deepEqual(report.bouncedAddresses, ['bad@example.com']);
     assert.deepEqual(report.sends.map(s => [s.recipients, s.allFailed]), [[['bad@example.com'], true]]);
-    assert.equal((await bridge.cleanUndeliverableEmails(account)).matchedCount, 1);
-    assert.equal(posts().length, 0, 'a dry run unless told otherwise');
-    assert.equal((await bridge.cleanUndeliverableEmails(account, {dryRun: false})).deletedCount, 1);
+    const ids = (await bridge.listBounces(account)).map(b => b.entryId);
+    assert.deepEqual(ids, [bounce.id]);
+    assert.equal(posts().length, 0, 'finding them changes nothing');
+    assert.equal((await bridge.deleteEmails(account, ids)).deleted, 0, 'they are received mail like any other');
+    assert.equal((await bridge.deleteEmails(account, ids, {allowProtected: true})).deleted, 1);
     assert.deepEqual(bounce.labelIds, ['TRASH']);
+    assert.deepEqual(await bridge.listBounces(account), []);
+    assert.deepEqual((await bridge.readBounceReport(account)).bouncedAddresses, ['bad@example.com'], 'the report still counts them');
 });
 
 test('an email opens in Gmail, and one that has gone does not', async t => {
     const email = mail({});
     const {account, bridge, opened} = setup(t, {messages: [email]});
-    await bridge.openOutlookEmail({entryId: email.id, storeId: account});
+    await bridge.openEmail({entryId: email.id, storeId: account});
     assert.deepEqual(opened, [`https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${email.id}`]);
-    await assert.rejects(bridge.openOutlookEmail({
+    await assert.rejects(bridge.openEmail({
         entryId: '1a0000000000eeee',
         storeId: account
     }), error => error.code === 'NOT_FOUND');
@@ -474,12 +472,9 @@ test('a reply can come from another mailbox signed in to, outside the thread', a
     const original = mail({subject: 'Hi'});
     const {account, requests, posts} = setup(t, {messages: [original]});
     const both = createGmailBridge({accounts: () => [account, 'office@example.com'], accessToken: a => a});
-    const {to} = await both.replyOutlookEmail({
-        emailAccount: 'office@example.com',
-        entryId: original.id,
-        storeId: account,
+    const {to} = await both.replyToEmail('office@example.com', {entryId: original.id, storeId: account}, {
         htmlBody: '<p>x</p>',
-        openDraftWindow: false,
+        as: 'draft',
     });
     assert.equal(to, 'jo@example.com');
     assert.deepEqual(posts()[0].about, {message: {}});
@@ -489,13 +484,13 @@ test('a reply can come from another mailbox signed in to, outside the thread', a
 test('a folder looked at again asks only for its list, and a deleted email is still gone', async t => {
     const messages = [mail({subject: 'one'}), mail({subject: 'two'})];
     const {account, bridge, requests} = setup(t, {labels: LABELS(), messages});
-    const first = await bridge.readInboxEmails(account);
+    const first = await bridge.listEmails(account);
     const reads = () => requests.filter(r => /^messages\/\w/.test(r.route)).length;
     assert.equal(reads(), 2);
     messages.unshift(mail({subject: 'three'}));
-    assert.deepEqual((await bridge.readInboxEmails(account)).map(e => e.subject), ['three', 'one', 'two']);
+    assert.deepEqual((await bridge.listEmails(account)).map(e => e.subject), ['three', 'one', 'two']);
     assert.equal(reads(), 3);
     messages.splice(1, 1);
-    assert.deepEqual((await bridge.readInboxEmails(account)).map(e => e.subject), ['three', 'two']);
+    assert.deepEqual((await bridge.listEmails(account)).map(e => e.subject), ['three', 'two']);
     await assert.rejects(bridge.readEmailBody(first[0]), error => error.code === 'NOT_FOUND');
 });

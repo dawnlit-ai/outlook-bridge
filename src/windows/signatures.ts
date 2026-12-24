@@ -10,7 +10,7 @@ function signaturesDir(): string {
 }
 
 /** The signature names — the ".htm" files — sorted. */
-export async function listOutlookSignatures(): Promise<string[]> {
+export async function listSignatures(): Promise<string[]> {
     const dir = signaturesDir();
     if (!dir) return [];
     try {
@@ -28,7 +28,7 @@ export async function listOutlookSignatures(): Promise<string[]> {
  * email body built from it resolves and embeds the images; '' when there is no
  * signature by that name.
  */
-export async function readOutlookSignatureHtml(name: string): Promise<string> {
+export async function readSignatureHtml(name: string): Promise<string> {
     const dir = signaturesDir();
     if (!dir) return '';
     // A bare name only — never a path — so a crafted name can't reach outside

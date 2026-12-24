@@ -7,7 +7,6 @@ const path = require('node:path');
 
 const {
     attachmentDestination,
-    configure,
     getConfig,
     RUN_BUDGETS,
     tempFile,
@@ -15,7 +14,7 @@ const {
     withConfig,
 } = require('../dist/runtime.js');
 
-test('defaults are set before anything calls configure', () => {
+test('outside a bridge, the defaults are in force', () => {
     const config = getConfig();
     assert.equal(config.timeoutMs, undefined, 'each operation uses its own budget until one is set');
     assert.equal(config.maxBufferBytes, 8 * 1024 * 1024);
@@ -27,25 +26,8 @@ test('without a timeoutMs, each run gets its budget; with one, every run gets it
     assert.equal(timeoutFor('scan'), RUN_BUDGETS.scan);
     withConfig({...getConfig(), timeoutMs: 1234}, () => {
         assert.equal(timeoutFor('quick'), 1234);
-        assert.equal(timeoutFor('purge'), 1234);
+        assert.equal(timeoutFor('scan'), 1234);
     });
-});
-
-test('an interactive run is never timed, whatever timeoutMs says', () => {
-    withConfig({...getConfig(), timeoutMs: 1234}, () => assert.equal(timeoutFor('interactive'), 0));
-});
-
-test('configure merges, accepts 0 as "no timeout", clamps a negative and resets on null', () => {
-    const before = getConfig().maxBufferBytes;
-    configure({timeoutMs: 4242});
-    assert.equal(getConfig().timeoutMs, 4242);
-    assert.equal(getConfig().maxBufferBytes, before, 'an option left out keeps its value');
-    configure({timeoutMs: 0});
-    assert.equal(getConfig().timeoutMs, 0);
-    configure({timeoutMs: -5});
-    assert.equal(getConfig().timeoutMs, 0);
-    configure({timeoutMs: null});
-    assert.equal(getConfig().timeoutMs, undefined);
 });
 
 test('tempFile names are unique within the same millisecond', () => {

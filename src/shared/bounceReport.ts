@@ -1,7 +1,8 @@
 // Measuring what was sent against what bounced. Both reads are platform work
-// (collectBouncedRecipients, readSentRecipientGroups); putting them side by side
-// is the same everywhere, so it is done once here.
-import type { BouncedSend, BounceReport, SentRecipientGroup } from '../types';
+// (listBounces, readSentRecipientGroups); putting them side by side is the same
+// everywhere, so it is done once here.
+import type { SentRecipientGroup } from '../backend';
+import type { Bounce, BouncedSend, BounceReport } from '../types';
 
 function distinctLowerCase(addresses: readonly string[]): string[] {
     return [...new Set(addresses.map(address => address.trim().toLowerCase()).filter(Boolean))];
@@ -19,10 +20,10 @@ function distinctLowerCase(addresses: readonly string[]): string[] {
 export function buildBounceReport(
     account: string,
     scannedDays: number,
-    bouncedAddresses: readonly string[],
+    bounces: readonly Bounce[],
     sent: readonly SentRecipientGroup[],
 ): BounceReport {
-    const bounced = distinctLowerCase(bouncedAddresses);
+    const bounced = distinctLowerCase(bounces.flatMap(bounce => bounce.failedRecipients));
     const bouncedSet = new Set(bounced);
     const matched = new Set<string>();
     const sends: BouncedSend[] = [];

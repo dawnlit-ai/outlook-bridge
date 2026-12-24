@@ -18,7 +18,6 @@ import {
     splitList,
     splitPositionalList,
     splitRecords,
-    summaryFields,
 } from './run';
 import { readProfileAccounts } from './profile';
 import {
@@ -41,16 +40,16 @@ import {
     rootFolderSnippet,
     senderSnippet,
 } from './scripts';
-import { failureTag, NotFoundError } from '../errors';
+import { failureTag, OutlookError } from '../errors';
 import { folderLeafName, isOutgoingRoot, NON_INCOMING_ROOTS, REPLY_PREFIX, subjectGlobSource } from '../mail';
-import type { RawEmail, ReadInboxRequest, SearchRequest } from '../backend';
-import type { EmailLocator, InboxEmail, InboxSearchMatch, SelectedEmail } from '../types';
+import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
+import type { EmailLocator } from '../types';
 
 /**
  * Recent mail from the Inbox root or one folder, newest first. Entry ids here
  * are Outlook for Mac's integer message ids, not Windows EntryIDs.
  */
-export async function readInboxEmails(request: ReadInboxRequest): Promise<InboxEmail[]> {
+export async function listEmails(request: ListEmailsRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
     const folderPath = macRefPath(request.account, request.folder);
     const outgoing = isOutgoingRoot(request.folder.rootId);
@@ -117,34 +116,87 @@ end tell`, 'standard');
     return splitRecords(raw).map(record => {
         const parts = splitFields(record);
         const id = field(parts, 0);
-        const attachmentNames = splitPositionalList(field(parts, 5));
         return {
             entryId: id,
             storeId: '',
+            folderPath,
             subject: field(parts, 1).trim(),
             senderName: field(parts, 2),
             senderEmail: field(parts, 3),
             receivedTime: receivedById.get(id) || '',
-            bodyPreview: field(parts, 4),
-            attachmentNames,
-            attachmentCount: attachmentNames.length,
-            folderPath,
+            attachmentNames: splitPositionalList(field(parts, 5)),
+            body: field(parts, 4),
         };
     });
 }
 
 /**
- * One email's full plain-text body. `storeId` has no macOS meaning: `message id
- * N` resolves against the application, wherever the message sits.
+ * One email read whole, once `bindMessage` has bound it to `theMsg`.
+ *
+ * Where it sits comes back as a second record, so the detail row keeps its body
+ * last. A mailbox with no account object answers `account of` with missing
+ * value; its root folder's id is then looked up in the profile database.
+ */
+async function readMessage(bindMessage: string): Promise<RawEmail> {
+    const [detail, whereabouts = ''] = splitRecords(await runOsaScript(`tell application "Microsoft Outlook"
+${bindMessage}
+${messageDetailSnippet(true)}
+    set acctAddr to ""
+    try
+        set rawAddr to email address of (account of theMsg)
+        if rawAddr is not missing value then set acctAddr to rawAddr as string
+    end try
+    set chainNames to {}
+    set rootId to ""
+    set theFolder to missing value
+    try
+        set theFolder to folder of theMsg
+    end try
+    if theFolder is not missing value then
+${folderChainSnippet('        ')}
+        try
+            set rootId to (id of cur) as string
+        end try
+    end if
+    return ${asRow(messageDetailFields(true))} & ${asRow(['acctAddr', 'my sanitizeList(chainNames)', 'rootId'])}
+end tell`, 'quick'));
+    if (detail === undefined) throw new OutlookError('NOT_FOUND', 'Outlook reported nothing about the email.', { kind: 'email' });
+    const where = splitFields(whereabouts);
+    const chain = splitList(field(where, 1)).reverse();
+    const account = field(where, 0) || (chain.length ? await accountByRootFolder(field(where, 2)) : '');
+    return {
+        ...parseMessageDetail(splitFields(detail)),
+        storeId: '',
+        folderPath: account && chain.length ? macFolderPath(account, chain[0], chain.slice(1)) : '',
+    };
+}
+
+/** The address of the account whose root folder has this id, per the profile database; '' if none. */
+async function accountByRootFolder(rootId: string): Promise<string> {
+    if (!/^\d+$/.test(rootId)) return '';
+    const id = Number(rootId);
+    return (await readProfileAccounts()).find(a => a.folderIds['root folder'] === id)?.emailAccount ?? '';
+}
+
+/**
+ * One email read whole, by id. `storeId` has no macOS meaning: `message id N`
+ * resolves against the application, wherever the message sits.
  */
 export async function readEmailBody(email: EmailLocator): Promise<RawEmail> {
-    const id = macMessageId(email.entryId);
-    const detail = parseMessageDetail(summaryFields(await runOsaScript(`tell application "Microsoft Outlook"
-${messageLookupSnippet(id)}
-${messageDetailSnippet(true)}
-    return ${asRow(messageDetailFields(true))}
-end tell`, 'quick')));
-    return { ...detail, entryId: detail.entryId || id };
+    return readMessage(messageLookupSnippet(macMessageId(email.entryId)));
+}
+
+/**
+ * The email currently selected — or open — in Outlook, read whole. `current
+ * messages` covers both cases the Windows reader handles separately.
+ */
+export async function readSelectedEmail(): Promise<RawEmail> {
+    return readMessage(`    set sel to {}
+    try
+        set sel to current messages
+    end try
+    if (count of sel) is 0 then error ${asString(`${failureTag('NOT_FOUND', 'email')}No email is selected in Outlook. Select or open an email, then try again.`)}
+    set theMsg to item 1 of sel`);
 }
 
 /**
@@ -155,7 +207,7 @@ end tell`, 'quick')));
  * bulk reads and the subject and date tests run on the index. The results match
  * Windows; the cost doesn't, and a wide window over a big tree is heavier here.
  */
-export async function searchInboxByFilter(request: SearchRequest): Promise<InboxSearchMatch[]> {
+export async function searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
     // AppleScript reaches a child folder by name, so a path entry narrows to its leaf.
     const asNameList = (list: readonly string[]) => `{${list.map(folderLeafName).filter(Boolean).map(asString).join(', ')}}`;
@@ -305,7 +357,7 @@ end tell`, 'scan');
         return [field(parts, 0), detail] as const;
     }));
 
-    const matches: InboxSearchMatch[] = [];
+    const matches: RawEmail[] = [];
     for (const candidate of candidates) {
         const detail = details.get(candidate.id);
         if (!detail) continue;
@@ -314,76 +366,17 @@ end tell`, 'scan');
         matches.push({
             entryId: candidate.id,
             storeId: '',
-            subject: candidate.subject,
-            senderName: detail.senderName,
-            senderEmail: detail.senderEmail,
-            receivedTime: candidate.receivedTime,
-            body: detail.body,
-            attachmentNames: detail.attachmentNames,
             folderPath: candidate.folderPath,
+            subject: candidate.subject,
+            receivedTime: candidate.receivedTime,
+            ...detail,
         });
     }
     return matches;
 }
 
-/**
- * The email currently selected — or open — in Outlook. `current messages`
- * covers both cases the Windows reader handles separately.
- *
- * Where it sits comes back as a second record, so the detail row keeps its body
- * last. A mailbox with no account object answers `account of` with missing
- * value; its root folder's id is then looked up in the profile database.
- */
-export async function readSelectedEmail(): Promise<SelectedEmail> {
-    const records = splitRecords(await runOsaScript(`tell application "Microsoft Outlook"
-    set sel to {}
-    try
-        set sel to current messages
-    end try
-    if (count of sel) is 0 then error ${asString(`${failureTag('NOT_FOUND', 'email')}No email is selected in Outlook. Select or open an email, then try again.`)}
-    set theMsg to item 1 of sel
-${messageDetailSnippet(true)}
-    set acctAddr to ""
-    try
-        set rawAddr to email address of (account of theMsg)
-        if rawAddr is not missing value then set acctAddr to rawAddr as string
-    end try
-    set chainNames to {}
-    set rootId to ""
-    set theFolder to missing value
-    try
-        set theFolder to folder of theMsg
-    end try
-    if theFolder is not missing value then
-${folderChainSnippet('        ')}
-        try
-            set rootId to (id of cur) as string
-        end try
-    end if
-    return ${asRow(messageDetailFields(true))} & ${asRow(['acctAddr', 'my sanitizeList(chainNames)', 'rootId'])}
-end tell`, 'quick'));
-    if (records.length === 0) throw new NotFoundError('email', 'Outlook reported no selected email.');
-    const { entryId, ...email } = parseMessageDetail(splitFields(records[0]));
-    const where = splitFields(records[1] ?? '');
-    const chain = splitList(field(where, 1)).reverse();
-    const account = field(where, 0) || (chain.length ? await accountByRootFolder(field(where, 2)) : '');
-    return {
-        entryId,
-        storeId: '',
-        ...email,
-        folderPath: account && chain.length ? macFolderPath(account, chain[0], chain.slice(1)) : '',
-    };
-}
-
-/** The address of the account whose root folder has this id, per the profile database; '' if none. */
-async function accountByRootFolder(rootId: string): Promise<string> {
-    if (!/^\d+$/.test(rootId)) return '';
-    const id = Number(rootId);
-    return (await readProfileAccounts()).find(a => a.folderIds['root folder'] === id)?.emailAccount ?? '';
-}
-
 /** Open an email in Outlook and bring Outlook forward. */
-export async function openOutlookEmail(email: EmailLocator): Promise<void> {
+export async function openEmail(email: EmailLocator): Promise<void> {
     const id = macMessageId(email.entryId);
     await runOsaScript(`
 tell application "Microsoft Outlook"

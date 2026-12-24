@@ -5,7 +5,7 @@
 // document; one written as HTML uses only the signature half. String work plus
 // three reads each platform already provides, so it is done once here for both.
 import { composeTemplateBody, findTokens, replaceToken } from '../templateBody';
-import { InvalidRequestError, NotFoundError } from '../errors';
+import { OutlookError } from '../errors';
 import type { ReadTemplatesRequest } from '../backend';
 import type { TemplateFolderResult } from '../types';
 
@@ -13,9 +13,9 @@ import type { TemplateFolderResult } from '../types';
 export interface ReplyBodyDeps {
     readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult>;
 
-    readOutlookSignatureHtml(name: string): Promise<string>;
+    readSignatureHtml(name: string): Promise<string>;
 
-    listOutlookSignatures(): Promise<string[]>;
+    listSignatures(): Promise<string[]>;
 }
 
 /** A reply's or a new email's content, as the caller described it — already validated. */
@@ -64,7 +64,7 @@ async function resolveTemplateHtml(
     const result = await deps.readTemplateEmails({ account, folder, limit: 50, includeBody: true, subject });
     if (!result.folderFound) {
         const folders = result.availableFolders.join(', ') || '(none)';
-        throw new NotFoundError('folder', `Template folder '${folder}' not found in ${account}. Top-level folders: ${folders}.`);
+        throw new OutlookError('NOT_FOUND', `Template folder '${folder}' not found in ${account}. Top-level folders: ${folders}.`, { kind: 'folder' });
     }
     const wanted = subject.trim().toLowerCase();
     const match = result.templates.find(t => t.subject.trim().toLowerCase() === wanted);
@@ -73,10 +73,10 @@ async function resolveTemplateHtml(
         // second read without bodies can, cheaply.
         const all = await deps.readTemplateEmails({ account, folder, limit: 200, includeBody: false });
         const names = all.templates.map(t => t.subject).filter(Boolean).join(', ') || '(none)';
-        throw new NotFoundError('template', `Template '${subject}' not found in '${folder}'. Templates there: ${names}.`);
+        throw new OutlookError('NOT_FOUND', `Template '${subject}' not found in '${folder}'. Templates there: ${names}.`, { kind: 'template' });
     }
     if (match.htmlBody.trim() === '') {
-        throw new NotFoundError('template', `Template '${subject}' has an empty HTML body.`);
+        throw new OutlookError('NOT_FOUND', `Template '${subject}' has an empty HTML body.`, { kind: 'template' });
     }
     return match.htmlBody;
 }
@@ -86,13 +86,13 @@ const SIGNATURE_TOKEN = '{{SIGNATURE}}';
 
 /** A named signature's HTML, ready to insert into a body; NOT_FOUND naming the ones there are. */
 export async function resolveSignatureHtml(
-    deps: Pick<ReplyBodyDeps, 'readOutlookSignatureHtml' | 'listOutlookSignatures'>,
+    deps: Pick<ReplyBodyDeps, 'readSignatureHtml' | 'listSignatures'>,
     name: string,
 ): Promise<string> {
-    const signatureHtml = await deps.readOutlookSignatureHtml(name);
+    const signatureHtml = await deps.readSignatureHtml(name);
     if (signatureHtml.trim() === '') {
-        const available = (await deps.listOutlookSignatures()).join(', ') || '(none)';
-        throw new NotFoundError('signature', `Signature '${name}' not found. The ones there are: ${available}.`);
+        const available = (await deps.listSignatures()).join(', ') || '(none)';
+        throw new OutlookError('NOT_FOUND', `Signature '${name}' not found. The ones there are: ${available}.`, { kind: 'signature' });
     }
     return innerBodyHtml(signatureHtml);
 }
@@ -136,7 +136,7 @@ async function composeBody(content: ReplyContent, deps: ReplyBodyDeps, kind: 're
         // A new email is only composed when it has a template, section or
         // placeholders, so one that gets here has the last two and nothing to
         // fill them in.
-        throw new InvalidRequestError(kind === 'reply'
+        throw new OutlookError('INVALID_REQUEST', kind === 'reply'
             ? 'A reply needs either htmlBody or templateSubject.'
             : 'An email with templateSection or templatePlaceholders needs either htmlBody or templateSubject.');
     }

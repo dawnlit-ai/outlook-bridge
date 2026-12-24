@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const timers = require('node:timers/promises');
 
-const {createGmailBridge, capabilities, GmailApiError, GmailSignInError} = require('../dist/index.js');
+const {createGmailBridge, OutlookError} = require('../dist/index.js');
 const {book, UNITS_PER_MINUTE} = require('../dist/gmail/client.js');
 const {bodyText, header, recipientsOf, senderOf} = require('../dist/gmail/message.js');
 const {htmlToText} = require('../dist/gmail/htmlText.js');
@@ -168,7 +168,7 @@ test('maxDepth cuts the listing, and a folder only there to hold others is not a
 
 // ── Reading a folder ─────────────────────────────────────────────────────
 
-test('readInboxEmails reads the Inbox root, newest first, up to the limit', async t => {
+test('listEmails reads the Inbox root, newest first, up to the limit', async t => {
     fakeGmail(t, {
         labels: LABELS, messages: [
             mail({subject: 'older', age: 3}), mail({subject: 'newest', age: 1, files: ['a.pdf']}),
@@ -179,16 +179,16 @@ test('readInboxEmails reads the Inbox root, newest first, up to the limit', asyn
         ]
     });
     const {account, bridge} = gmail();
-    const rows = await bridge.readInboxEmails(account, {daysBack: 7});
+    const rows = await bridge.listEmails(account, {daysBack: 7});
     assert.deepEqual(rows.map(r => r.subject), ['newest', 'middle', 'older']);
     const [{receivedTime, entryId, ...row}] = rows;
     assert.match(receivedTime, /^\d{4}-\d\d-\d\d \d\d:\d\d$/);
     assert.match(entryId, /^[0-9a-f]{16}$/);
     assert.deepEqual(row, {
-        storeId: account, subject: 'newest', senderName: 'Jo Doe', senderEmail: 'jo@example.com',
-        bodyPreview: 'Hello', attachmentNames: ['a.pdf'], attachmentCount: 1, folderPath: `\\\\${account}\\Inbox`,
+        storeId: account, folderPath: `\\\\${account}\\Inbox`, subject: 'newest', senderName: 'Jo Doe',
+        senderEmail: 'jo@example.com', attachmentNames: ['a.pdf'], body: 'Hello', quoted: '',
     });
-    assert.equal((await bridge.readInboxEmails(account, {limit: 2})).length, 2);
+    assert.equal((await bridge.listEmails(account, {limit: 2})).length, 2);
 });
 
 test('a folder is found by name, path or role, and sent mail says who it went to', async t => {
@@ -200,12 +200,12 @@ test('a folder is found by name, path or role, and sent mail says who it went to
         ]
     });
     const {account, bridge} = gmail();
-    const subjects = async folder => (await bridge.readInboxEmails(account, {folder})).map(r => r.subject);
+    const subjects = async folder => (await bridge.listEmails(account, {folder})).map(r => r.subject);
     assert.deepEqual(await subjects('carrier\\cma'), ['rate']);
     assert.deepEqual(await subjects('CMA'), ['rate'], 'a bare name is found below a folder of the Inbox');
     assert.deepEqual(await subjects(`\\\\${account}\\Inbox\\CARRIER\\CMA`), ['rate']);
     assert.deepEqual(await subjects('Deleted Items'), ['binned']);
-    const [sent] = await bridge.readInboxEmails(account, {folder: 'Sent Items'});
+    const [sent] = await bridge.listEmails(account, {folder: 'Sent Items'});
     assert.equal(sent.senderName, 'Doe, Jo; al@example.com');
     assert.equal(sent.senderEmail, 'jo@example.com; al@example.com');
     await assert.rejects(subjects('Nowhere'), error => error.code === 'NOT_FOUND' && error.kind === 'folder' && /CARRIER, Q询价/.test(error.message));
@@ -286,16 +286,20 @@ test('locateEmail finds an email from what was kept about it', async t => {
 
 // ── One email ────────────────────────────────────────────────────────────
 
-test('readEmailBody splits the reply from the thread it quotes', async t => {
+test('readEmailBody splits the reply from the thread it quotes, and says where the email is', async t => {
     const message = mail({
         subject: 'RE: Rate',
+        labels: ['L2', 'STARRED'],
         text: 'All in $900.\r\n\r\nOn Tue, Jul 21, 2026 at 9:14 AM Al <al@example.com> wrote:\r\n> Rate?'
     });
-    fakeGmail(t, {messages: [message]});
-    const {bridge} = gmail();
-    const read = await bridge.readEmailBody(message.id, {includeQuoted: true});
+    const archived = mail({subject: 'Archived', labels: ['STARRED']});
+    fakeGmail(t, {labels: LABELS, messages: [message, archived]});
+    const {account, bridge} = gmail();
+    const read = await bridge.readEmailBody(message.id);
     assert.equal(read.body, 'All in $900.');
-    assert.match(read.quotedOriginal, /> Rate\?/);
+    assert.match(read.quoted, /^On Tue, .*> Rate\?$/s);
+    assert.deepEqual([read.storeId, read.folderPath], [account, `\\\\${account}\\Inbox\\CARRIER\\CMA`]);
+    assert.equal((await bridge.readEmailBody(archived.id)).folderPath, '', 'mail that is only in All Mail is in no folder');
 });
 
 test('an id is looked for in the mailbox its row names, or in each when it names none', async t => {
@@ -308,8 +312,9 @@ test('an id is looked for in the mailbox its row names, or in each when it names
         accounts: () => ['a@example.com', 'b@example.com'],
         accessToken: account => account
     });
-    assert.equal((await bridge.readEmailBody(message.id)).subject, 'b only');
-    assert.deepEqual(requests.map(r => r.token), ['a@example.com', 'b@example.com']);
+    const found = await bridge.readEmailBody(message.id);
+    assert.deepEqual([found.subject, found.storeId], ['b only', 'b@example.com']);
+    assert.deepEqual(requests.filter(r => r.route.startsWith('messages/')).map(r => r.token), ['a@example.com', 'b@example.com']);
     await assert.rejects(bridge.readEmailBody({
         entryId: message.id,
         storeId: 'A@example.com'
@@ -328,7 +333,7 @@ test('an id from Outlook is refused before anything is asked', async t => {
 test('an address that is not signed in is ACCOUNT_NOT_FOUND', async t => {
     fakeGmail(t);
     const {bridge} = gmail();
-    await assert.rejects(bridge.readInboxEmails('other@example.com'), error => error.code === 'ACCOUNT_NOT_FOUND');
+    await assert.rejects(bridge.listEmails('other@example.com'), error => error.code === 'ACCOUNT_NOT_FOUND');
 });
 
 // ── Attachments ──────────────────────────────────────────────────────────
@@ -456,11 +461,11 @@ test('a token Google refuses is replaced once, for every request refused with it
             return current;
         }
     });
-    await bridge.readInboxEmails(account);
+    await bridge.listEmails(account);
     assert.deepEqual(asked, [undefined]);
     asked.length = 0;
     current = 'stale';
-    assert.equal((await bridge.readInboxEmails(account)).length, 5);
+    assert.equal((await bridge.listEmails(account)).length, 5);
     assert.deepEqual(asked, [undefined, 'stale']);
 });
 
@@ -468,7 +473,7 @@ test('a refusal that a new token does not fix is PERMISSION_DENIED, in Google’
     for (const status of [401, 403]) {
         const requests = fakeGmail(t, {answer: () => new Response('{"error":{"message":"Gmail API has not been used"}}', {status})});
         const {account, bridge} = gmail();
-        await assert.rejects(bridge.readInboxEmails(account),
+        await assert.rejects(bridge.listEmails(account),
             error => error.code === 'PERMISSION_DENIED' && /Gmail API has not been used/.test(error.message));
         assert.equal(requests.length, status === 401 ? 2 : 1);
     }
@@ -480,11 +485,11 @@ test('a busy Gmail is asked again, later each time, and given up on in the end',
     let refusals = 2;
     fakeGmail(t, {answer: () => refusals-- > 0 ? busy() : undefined});
     const {account, bridge} = gmail();
-    assert.deepEqual(await bridge.readInboxEmails(account), []);
+    assert.deepEqual(await bridge.listEmails(account), []);
     assert.equal(waits.length, 2);
     assert.ok(waits[0] >= 1000 && waits[1] >= 2000);
     refusals = Infinity;
-    await assert.rejects(bridge.readInboxEmails(account), error => error instanceof GmailApiError
+    await assert.rejects(bridge.listEmails(account), error => error instanceof OutlookError
         && error.code === 'API_FAILED' && error.status === 403 && error.reason === 'rateLimitExceeded');
 });
 
@@ -496,7 +501,7 @@ test('no connection is API_FAILED, saying why', async t => {
         }
     });
     const {account, bridge} = gmail();
-    await assert.rejects(bridge.readInboxEmails(account),
+    await assert.rejects(bridge.listEmails(account),
         error => error.code === 'API_FAILED' && error.status === 0 && /ENOTFOUND/.test(error.message));
 });
 
@@ -508,7 +513,7 @@ test('a request is cut off by the caller’s signal and by the time allowed', as
     });
     const controller = new AbortController();
     const {account, bridge} = gmail({signal: controller.signal});
-    const call = bridge.readInboxEmails(account);
+    const call = bridge.listEmails(account);
     setImmediate(() => controller.abort());
     await assert.rejects(call, error => error.code === 'ABORTED' && error.runner === 'gmail');
     // The timer behind a time allowance doesn't keep the process alive by itself.
@@ -518,7 +523,7 @@ test('a request is cut off by the caller’s signal and by the time allowed', as
 
     function gmailTimed(timeoutMs) {
         const timed = gmail({timeoutMs});
-        return timed.bridge.readInboxEmails(timed.account);
+        return timed.bridge.listEmails(timed.account);
     }
 });
 
@@ -526,7 +531,7 @@ test('the debug hook sees each request and never the token', async t => {
     fakeGmail(t, {messages: [mail({subject: 'a'})]});
     const events = [];
     const {account, bridge} = gmail({debug: event => events.push(event)}, {accessToken: () => 'ya29.secret'});
-    await bridge.readInboxEmails(account);
+    await bridge.listEmails(account);
     assert.equal(events.length, 3);
     assert.ok(events.every(e => e.runner === 'gmail' && e.script.startsWith('GET /gmail/v1/users/me/')));
     assert.ok(!JSON.stringify(events).includes('ya29'));
@@ -613,7 +618,7 @@ test('a request Google never answers is still ended, by the budget of what it wa
     });
     const {account, bridge} = gmail();
     const startedAt = Date.now();
-    await assert.rejects(onFastClock(t, requests, () => bridge.readInboxEmails(account)),
+    await assert.rejects(onFastClock(t, requests, () => bridge.listEmails(account)),
         error => error.code === 'TIMEOUT' && error.timeoutMs === 120_000);
     assert.equal(Date.now() - startedAt, 120_000);
 });
@@ -622,7 +627,7 @@ test('a token that never comes is given up on when the time is up', async t => {
     fakeGmail(t);
     const {account, bridge} = gmail({timeoutMs: 20}, {accessToken: () => new Promise(() => undefined)});
     const alive = setTimeout(() => undefined, 5_000);
-    await assert.rejects(bridge.readInboxEmails(account), error => error.code === 'TIMEOUT');
+    await assert.rejects(bridge.listEmails(account), error => error.code === 'TIMEOUT');
     clearTimeout(alive);
 });
 
@@ -638,11 +643,11 @@ test('a sign-in that lapses is heard of at once, with the quota spent too', asyn
     });
     const {account, bridge} = gmail({}, {
         accessToken: async (_account, rejected) => {
-            if (rejected) throw new GmailSignInError('It has lapsed.');
+            if (rejected) throw new Error('It has lapsed.');
             return 'token';
         }
     });
-    await bridge.readInboxEmails(account, {limit: 89});
+    await bridge.listEmails(account, {limit: 89});
     const startedAt = Date.now();
     await assert.rejects(bridge.listInboxFolders(account), /It has lapsed/);
     assert.ok(Date.now() - startedAt < 5_000);
@@ -650,24 +655,21 @@ test('a sign-in that lapses is heard of at once, with the quota spent too', asyn
 
 // ── Read-only ────────────────────────────────────────────────────────────
 
-test('only what Gmail has no counterpart for is refused, before it is asked', async t => {
+test('the selected email, which Gmail has no counterpart for, is refused before it is asked', async t => {
     const requests = fakeGmail(t);
-    const {account, bridge} = gmail();
-    const map = bridge.capabilities();
-    assert.deepEqual(Object.keys(map).filter(name => !map[name]).sort(), ['editEmailTemplate', 'purgeDeletedItems', 'readSelectedEmail']);
-    const refused = [() => bridge.readSelectedEmail(), () => bridge.editEmailTemplate('x', 'y'), () => bridge.purgeDeletedItems(account)];
-    for (const call of refused) await assert.rejects(call(), error => error.code === 'NOT_IMPLEMENTED' && /Gmail/.test(error.message));
+    await assert.rejects(gmail().bridge.readSelectedEmail(), error => error.code === 'NOT_IMPLEMENTED' && /Gmail/.test(error.message));
     assert.equal(requests.length, 0);
-    assert.deepEqual(Object.keys(capabilities()).sort(), Object.keys(map).sort());
 });
 
 test('reading an account sends nothing but reads', async t => {
     const requests = fakeGmail(t, {labels: LABELS, messages: [mail({subject: 'a', files: ['a.pdf']})]});
     const {account, bridge} = gmail();
-    const [row] = await bridge.readInboxEmails(account);
+    const [row] = await bridge.listEmails(account);
     await bridge.listInboxFolders(account);
     await bridge.searchInboxByFilter(account, {subjectLike: '*a*'});
-    await bridge.saveEmailAttachment(row, 'a.pdf', {destDir: tempDir()});
+    await bridge.readEmailBody(row);
+    await bridge.listBounces(account);
+    await bridge.saveEmailAttachments(row, ['a.pdf'], {destDir: tempDir()});
     assert.ok(requests.length > 0);
     assert.ok(requests.every(r => r.method === 'GET' && r.host === 'gmail.googleapis.com'));
 });

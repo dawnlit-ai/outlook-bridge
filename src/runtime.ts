@@ -3,13 +3,12 @@
 // Each operation generates a script and runs it under an interpreter, which
 // leaves a caller four things they cannot otherwise reach: how long a run may
 // take, how much it may print, how to call it off, and what the script actually
-// said. Those are the settings here — process-wide through `configure()`, or per
-// bridge through `createOutlookBridge()`.
+// said. Those are the settings here, and every bridge has its own.
 import { AsyncLocalStorage } from 'async_hooks';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { InvalidRequestError, type ScriptRunner } from './errors';
+import { OutlookError, type ScriptRunner } from './errors';
 
 /** One completed script run, handed to the `debug` hook. */
 export interface BridgeDebugEvent {
@@ -26,8 +25,7 @@ export interface BridgeOptions {
      * Ceiling on every script run, in milliseconds, replacing each operation's
      * own budget; 0 disables timeouts. Leave unset (or pass null to go back) to
      * let each operation use a budget sized for its work — a minute for a
-     * lookup, up to ten for purging Deleted Items. `editEmailTemplate` waits on
-     * a person and is never timed; cancel it with `signal`.
+     * lookup, up to five for a mailbox walk or a batch.
      *
      * On Gmail an operation's own budget starts again with each request, so waiting for
      * Google's quota never uses it up. A ceiling set here covers that waiting too.
@@ -65,21 +63,21 @@ export interface ResolvedConfig {
 
 const envDebug = process.env.OUTLOOK_BRIDGE_DEBUG;
 
-/** The process-wide settings, as `configure()` leaves them. */
-let globalConfig: ResolvedConfig = {
+/** The settings a bridge starts from. */
+export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({
     timeoutMs: undefined,
     maxBufferBytes: 8 * 1024 * 1024,
     tempDir: os.tmpdir(),
     signal: undefined,
     debug: !!envDebug && envDebug !== '0',
-};
+});
 
 /**
- * Per-bridge settings, scoped to an async call tree.
+ * A bridge's settings, scoped to an async call tree.
  *
  * The platform code reads its settings through `getConfig()` wherever it needs
  * them rather than having a config threaded through every function. A bridge
- * instance runs each call inside `withConfig`, and the store follows every
+ * runs each call inside `withConfig`, and the store follows every
  * `await` beneath it — so two bridges with different timeouts can run at once
  * in one process without seeing each other's.
  */
@@ -99,30 +97,14 @@ export function mergeOptions(base: ResolvedConfig, options: BridgeOptions = {}):
 
 function nonNegative(value: number, name: string): number {
     if (typeof value !== 'number' || Number.isNaN(value)) {
-        throw new InvalidRequestError(`${name} must be a number (got ${String(value)}).`);
+        throw new OutlookError('INVALID_REQUEST', `${name} must be a number (got ${String(value)}).`);
     }
     return Math.max(0, Math.floor(value));
 }
 
-/**
- * Change the process-wide settings. Merges, so naming one option leaves the
- * rest alone.
- *
- * Affects every caller in the process that uses the exported functions. Prefer
- * `createOutlookBridge(options)` in a process shared with code you don't own.
- */
-export function configure(options: BridgeOptions): void {
-    globalConfig = mergeOptions(globalConfig, options);
-}
-
-/** The settings in force for the current call: the enclosing bridge's, else the process-wide ones. */
+/** The settings in force for the current call: those of the bridge it was made on. */
 export function getConfig(): ResolvedConfig {
-    return scoped.getStore() ?? globalConfig;
-}
-
-/** The process-wide settings, ignoring any bridge scope. */
-export function getGlobalConfig(): ResolvedConfig {
-    return globalConfig;
+    return scoped.getStore() ?? DEFAULT_CONFIG;
 }
 
 /** Run `fn` with `config` in force for it and everything it awaits. */
@@ -144,16 +126,12 @@ export const RUN_BUDGETS = {
     standard: 120_000,
     /** Walking a mailbox tree, or acting on a batch of items. */
     scan: 300_000,
-    /** Emptying Deleted Items. */
-    purge: 600_000,
 } as const;
 
-/** A budget name, or 'interactive' for a run that waits on a person and is never timed. */
-export type RunBudget = keyof typeof RUN_BUDGETS | 'interactive';
+export type RunBudget = keyof typeof RUN_BUDGETS;
 
 /** The timeout one run gets: the configured ceiling if there is one, else its budget. */
 export function timeoutFor(budget: RunBudget): number {
-    if (budget === 'interactive') return 0;
     return getConfig().timeoutMs ?? RUN_BUDGETS[budget];
 }
 

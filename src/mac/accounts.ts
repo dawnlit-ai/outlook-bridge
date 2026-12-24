@@ -2,7 +2,7 @@
 import { runOsaScript } from './run';
 import { profileRefusal, readProfileAccounts } from './profile';
 import { LIST_ACCOUNTS_SNIPPET } from './scripts';
-import { PermissionDeniedError } from '../errors';
+import { OutlookError } from '../errors';
 
 /**
  * Every mailbox's SMTP address. Empty under New Outlook, which doesn't expose
@@ -17,7 +17,7 @@ import { PermissionDeniedError } from '../errors';
  * answer, not an empty list: Outlook may well hold mailboxes nothing here could
  * see. A list that found some is returned as it is, since what it holds works.
  */
-export async function getOutlookAccounts(): Promise<string[]> {
+export async function getAccounts(): Promise<string[]> {
     const [raw, profile] = await Promise.all([
         runOsaScript(`${LIST_ACCOUNTS_SNIPPET}
 set AppleScript's text item delimiters to linefeed
@@ -33,7 +33,7 @@ return acctList as string`, 'quick'),
     }
     if (accounts.length === 0) {
         const refusal = await profileRefusal();
-        if (refusal) throw new PermissionDeniedError(`No Outlook mailbox could be listed. ${refusal}`);
+        if (refusal) throw new OutlookError('PERMISSION_DENIED', `No Outlook mailbox could be listed. ${refusal}`);
     }
     return accounts;
 }

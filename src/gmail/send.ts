@@ -2,19 +2,13 @@
 //
 // A draft's `entryId` is Gmail's draft id. It stays the same while the draft is
 // edited, where the id of the message inside it doesn't.
-import { InvalidRequestError, NotFoundError } from '../errors';
+import { hasCode, OutlookError } from '../errors';
 import { FolderId } from '../mail';
 import { parseRecipient, recipientList } from '../shared/args';
 import { innerBodyHtml } from '../shared/replyBody';
+import type { EntryIdsRequest, ListDraftsRequest, ReplyRequest, SendRequest } from '../backend';
 import type {
-    AccountRequest,
-    Disposition,
-    EntryIdsRequest,
-    ListDraftsRequest,
-    ReplyRequest,
-    SendRequest
-} from '../backend';
-import type {
+    ComposeAs,
     DeleteDraftsResult,
     ItemFailure,
     ListDraftsResult,
@@ -53,12 +47,12 @@ const webUrl = (account: string, place: string): string =>
     `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#${place}`;
 
 async function openInBrowser(access: GmailAccess, url: string): Promise<void> {
-    if (!access.open) throw new InvalidRequestError('This Gmail bridge was given no way to open a browser.');
+    if (!access.open) throw new OutlookError('INVALID_REQUEST', 'This Gmail bridge was given no way to open a browser.');
     await access.open(url);
 }
 
 /** Show an email in Gmail, in the browser. */
-export async function openOutlookEmail(access: GmailAccess, email: Parameters<typeof fetchEmail>[1]): Promise<void> {
+export async function openEmail(access: GmailAccess, email: Parameters<typeof fetchEmail>[1]): Promise<void> {
     // Fetched first, so an email that has gone is an error here and not a blank page there.
     const { session, message } = await fetchEmail(access, email, 'quick');
     await openInBrowser(access, webUrl(session.account, `all/${message.id}`));
@@ -83,24 +77,24 @@ async function senderFor(session: GmailSession): Promise<string> {
     return name ? `"${name}" <${session.account}>` : session.account;
 }
 
-/** Send the email, or file it as a draft and, to display it, open that. Returns the id of a draft only filed. */
+/** Send the email, or file it as a draft and, to show it, open that. Returns the id of a draft only filed. */
 async function dispose(
-    access: GmailAccess, session: GmailSession, email: OutgoingEmail, disposition: Disposition, threadId?: string,
+    access: GmailAccess, session: GmailSession, email: OutgoingEmail, as: ComposeAs, threadId?: string,
 ): Promise<string> {
-    if (disposition === 'display' && !access.open) await openInBrowser(access, '');
+    if (as === 'window' && !access.open) await openInBrowser(access, '');
     const raw = composeMessage(email);
     const inThread = threadId ? { threadId } : {};
-    if (disposition === 'send') {
+    if (as === 'send') {
         await session.upload('messages/send', inThread, raw, QUOTA_COST.send);
         return '';
     }
     const draft = await session.upload<GmailDraft>('drafts', { message: inThread }, raw, QUOTA_COST.draft);
-    if (disposition === 'save') return draft.id;
+    if (as === 'draft') return draft.id;
     await openInBrowser(access, webUrl(session.account, `drafts?compose=${draft.message?.id ?? ''}`));
     return '';
 }
 
-export async function sendOutlookEmail(access: GmailAccess, request: SendRequest): Promise<SendEmailResult> {
+export async function sendEmail(access: GmailAccess, request: SendRequest): Promise<SendEmailResult> {
     const session = await openSession(access, request.account, 'standard');
     const draftEntryId = await dispose(access, session, {
         from: await senderFor(session),
@@ -110,8 +104,8 @@ export async function sendOutlookEmail(access: GmailAccess, request: SendRequest
         subject: request.subject,
         html: request.htmlBody,
         attachments: request.attachments.map(fileToAttach),
-    }, request.disposition);
-    return request.disposition === 'display' && request.allowOtherSender
+    }, request.as);
+    return request.as === 'window' && request.allowOtherSender
         ? { draftEntryId, sendsFrom: session.account }
         : { draftEntryId };
 }
@@ -158,7 +152,7 @@ async function partBytes(session: GmailSession, messageId: string, part: GmailPa
     return Buffer.from(data ?? '', 'base64url');
 }
 
-export async function replyOutlookEmail(access: GmailAccess, request: ReplyRequest): Promise<ReplyEmailResult> {
+export async function replyToEmail(access: GmailAccess, request: ReplyRequest): Promise<ReplyEmailResult> {
     const session = await openSession(access, request.account, 'standard');
     const { session: source, message } = await fetchEmail(access, {
         entryId: request.email.entryId,
@@ -194,7 +188,7 @@ export async function replyOutlookEmail(access: GmailAccess, request: ReplyReque
         inReplyTo: messageId,
         references: [header(message.payload, 'references'), messageId].filter(Boolean).join(' '),
         // From another mailbox than the email is in, there's no thread of it to be in.
-    }, request.disposition, source.account === session.account ? message.threadId : undefined);
+    }, request.as, source.account === session.account ? message.threadId : undefined);
     return {
         to: to.map(entry => parseRecipient(entry).address).join(', '),
         subject,
@@ -230,7 +224,7 @@ async function listDraftIds(session: GmailSession): Promise<{ id: string; messag
     return drafts;
 }
 
-export async function listOutlookDrafts(access: GmailAccess, request: ListDraftsRequest): Promise<ListDraftsResult> {
+export async function listDrafts(access: GmailAccess, request: ListDraftsRequest): Promise<ListDraftsResult> {
     const session = await openSession(access, request.account, 'standard');
     const folderPath = (await readFolders(session)).children.find(f => f.rootId === FolderId.Drafts)!.path;
     const ids = await listDraftIds(session);
@@ -242,7 +236,7 @@ export async function listOutlookDrafts(access: GmailAccess, request: ListDrafts
                 `drafts/${encodeURIComponent(id)}`, { format: whole ? 'full' : 'metadata' }, whole ? QUOTA_COST.full : QUOTA_COST.metadata));
         } catch (error) {
             // Sent or deleted since it was listed.
-            if (error instanceof NotFoundError) return null;
+            if (hasCode(error, 'NOT_FOUND')) return null;
             throw error;
         }
         if (!message) return null;
@@ -282,7 +276,7 @@ async function eachDraft(
     for (const entryId of entryIds) {
         const draft = drafts.find(d => d.id === entryId || d.messageId === entryId);
         try {
-            if (!draft) throw new NotFoundError('email', `not a draft in ${session.account}`);
+            if (!draft) throw new OutlookError('NOT_FOUND', `not a draft in ${session.account}`, { kind: 'email' });
             await act(draft);
             done++;
         } catch (error) {
@@ -302,15 +296,8 @@ export async function sendDrafts(access: GmailAccess, request: EntryIdsRequest):
     return { sent: done, failed };
 }
 
-export async function sendAllDrafts(access: GmailAccess, request: AccountRequest): Promise<SendDraftsResult> {
-    const session = await openSession(access, request.account, 'scan');
-    const ids = (await listDraftIds(session)).map(d => d.id);
-    const { done, failed } = await eachDraft(session, ids, sendDraft(session));
-    return { sent: done, failed };
-}
-
 /** Into Trash, as Outlook puts them in Deleted Items: Gmail's own draft delete is for good. */
-export async function deleteOutlookDrafts(access: GmailAccess, request: EntryIdsRequest): Promise<DeleteDraftsResult> {
+export async function deleteDrafts(access: GmailAccess, request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const session = await openSession(access, request.account, 'standard');
     const { done, failed } = await eachDraft(session, request.entryIds, ({ messageId }) =>
         session.post(`messages/${messageId}/trash`, undefined, QUOTA_COST.trash, { repeatable: true }));

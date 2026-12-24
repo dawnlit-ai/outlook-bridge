@@ -4,7 +4,7 @@
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { InvalidRequestError } from '../errors';
+import { OutlookError } from '../errors';
 import { parseRecipient } from '../shared/args';
 import { htmlToText } from './htmlText';
 
@@ -57,7 +57,7 @@ export function encodeHeader(value: string): string {
 export function encodeAddress(entry: string): string {
     const { name, address } = parseRecipient(oneLine(entry));
     if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+$/.test(address)) {
-        throw new InvalidRequestError(`'${entry}' is not an email address.`);
+        throw new OutlookError('INVALID_REQUEST', `'${entry}' is not an email address.`);
     }
     if (!name) return address;
     return `${ASCII.test(name) ? `"${name.replace(/(["\\])/g, '\\$1')}"` : encodeHeader(name)} <${address}>`;

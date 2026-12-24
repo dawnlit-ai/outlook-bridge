@@ -6,7 +6,7 @@ import {
     safeFileName,
     uniqueSavePath,
 } from '../shared/attachmentMatch';
-import { NotFoundError } from '../errors';
+import { OutlookError } from '../errors';
 import type { SaveAttachmentsRequest } from '../backend';
 import type { SavedAttachment } from '../types';
 import { type GmailAccess, QUOTA_COST } from './client';
@@ -30,11 +30,11 @@ export async function saveEmailAttachments(access: GmailAccess, request: SaveAtt
     const picks = request.fileNames.map(fileName => {
         const index = findAttachmentIndex(names, fileName);
         if (index === -1) {
-            throw new NotFoundError('attachment', attachmentNotFoundMessage({
+            throw new OutlookError('NOT_FOUND', attachmentNotFoundMessage({
                 fileName,
                 ...email,
                 present: names.join(', ') || '(none)',
-            }));
+            }), { kind: 'attachment' });
         }
         return { part: parts[index], fileName: names[index] };
     });
@@ -47,7 +47,7 @@ export async function saveEmailAttachments(access: GmailAccess, request: SaveAtt
                 {}, QUOTA_COST.attachment)).data
             : undefined);
         if (data === undefined && part.body?.size) {
-            throw new NotFoundError('attachment', `Gmail gave no content for the attachment '${fileName}'.`);
+            throw new OutlookError('NOT_FOUND', `Gmail gave no content for the attachment '${fileName}'.`, { kind: 'attachment' });
         }
         return { fileName, bytes: Buffer.from(data ?? '', 'base64url') };
     });

@@ -1,6 +1,6 @@
 // Outlook's own profile database, read for the mailboxes the dictionary omits.
 //
-// `getOutlookAccounts` can only enumerate `exchange accounts`, `imap accounts`
+// `getAccounts` can only enumerate `exchange accounts`, `imap accounts`
 // and `pop accounts`, and a Microsoft 365 mailbox added by the modern sync
 // engine is none of those: Outlook files it in `AccountsMail` under a 'SHDO'
 // server type, publishes no account object for it, and answers `every account`

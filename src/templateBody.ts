@@ -21,7 +21,7 @@
  * written.
  */
 
-import { InvalidRequestError } from './errors';
+import { OutlookError } from './errors';
 
 /** Marker and placeholder names: what a person can reasonably type in Outlook. */
 const NAME = '[A-Za-z0-9_-]{1,40}';
@@ -292,15 +292,13 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
     const { sections, placeholders: available } = findTemplateMarkers(html);
 
     if (wanted && !sections.includes(wanted)) {
-        throw new InvalidRequestError(
-            sections.length
-                ? `${label} has no [[${wanted}]] section. Sections found: ${sections.join(', ')}.`
-                : `${label} has no [[${wanted}]]...[[/${wanted}]] markers — it holds a single body, so name no section (or add the markers to the template).`,
+        throw new OutlookError('INVALID_REQUEST', sections.length
+            ? `${label} has no [[${wanted}]] section. Sections found: ${sections.join(', ')}.`
+            : `${label} has no [[${wanted}]]...[[/${wanted}]] markers — it holds a single body, so name no section (or add the markers to the template).`,
         );
     }
     if (!wanted && sections.length) {
-        throw new InvalidRequestError(
-            `${label} is split into sections (${sections.join(', ')}); name the one to send, `
+        throw new OutlookError('INVALID_REQUEST', `${label} is split into sections (${sections.join(', ')}); name the one to send, `
             + 'otherwise the email would go out with every variant and the markers in it.',
         );
     }
@@ -312,7 +310,7 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
         const open = locate(html, `[[${name}]]`);
         const close = locate(html, `[[/${name}]]`);
         if (!open || !close || close.start < open.end) {
-            throw new InvalidRequestError(`${label} has a malformed [[${name}]] section — expected [[${name}]] ... [[/${name}]] in that order.`);
+            throw new OutlookError('INVALID_REQUEST', `${label} has a malformed [[${name}]] section — expected [[${name}]] ... [[/${name}]] in that order.`);
         }
         const openSpan = markerSpan(html, open.start, open.end);
         const closeSpan = markerSpan(html, close.start, close.end);
@@ -330,8 +328,7 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
     for (const [rawKey, value] of Object.entries(options.placeholders || {})) {
         const key = rawKey.trim().toUpperCase();
         if (!available.includes(key)) {
-            throw new InvalidRequestError(
-                `${label} has no {{${key}}} placeholder`
+            throw new OutlookError('INVALID_REQUEST', `${label} has no {{${key}}} placeholder`
                 + (available.length ? ` (found: ${available.map(p => `{{${p}}}`).join(', ')}).` : '.')
                 + ' It may have been removed when the template was last edited.',
             );
@@ -347,8 +344,7 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
         const hint = leftover.every(t => t.startsWith('{{'))
             ? 'Supply a value for each placeholder.'
             : 'Check the template — every [[SECTION]] needs its [[/SECTION]].';
-        throw new InvalidRequestError(
-            `${label} still contains unresolved markers after composing: ${leftover.join(', ')}. ${hint} Nothing was created.`,
+        throw new OutlookError('INVALID_REQUEST', `${label} still contains unresolved markers after composing: ${leftover.join(', ')}. ${hint} Nothing was created.`,
         );
     }
     return out;

@@ -5,7 +5,7 @@
 // wrapped and run, how a failure is read back out of it, and the escaping rules
 // for putting caller text into a script safely.
 import fs from 'fs';
-import { InvalidRequestError, ScriptError, UnsupportedPlatformError } from '../errors';
+import { OutlookError, unsupportedPlatform } from '../errors';
 import { removeTempFile, type RunBudget, tempFile } from '../runtime';
 import { type ProcessOutput, runScriptProcess } from '../shared/exec';
 
@@ -16,7 +16,7 @@ const FAILURE_MARKER = '@@outlook-bridge-failure@@';
 
 /** Refuse before writing or running a script when this isn't Windows. */
 function requireWindows(): void {
-    if (process.platform !== 'win32') throw new UnsupportedPlatformError(process.platform);
+    if (process.platform !== 'win32') throw unsupportedPlatform();
 }
 
 // ── Escaping ─────────────────────────────────────────────────────────────
@@ -58,7 +58,7 @@ export function psBool(value: boolean): string {
  */
 export function psInt(value: number): string {
     if (!Number.isSafeInteger(value)) {
-        throw new InvalidRequestError(`Expected a whole number, got ${String(value)}.`);
+        throw new OutlookError('INVALID_REQUEST', `Expected a whole number, got ${String(value)}.`);
     }
     return String(value);
 }
@@ -154,14 +154,11 @@ export async function runPowerShellJson(body: string, budget: RunBudget): Promis
     try {
         return JSON.parse(output);
     } catch (error) {
-        throw new ScriptError({
-            runner: RUNNER,
-            script,
-            stderr: '',
-            durationMs,
-            message: `PowerShell printed output that is not valid JSON: ${output.slice(0, 200)}`,
-            cause: error,
-        });
+        throw new OutlookError(
+            'SCRIPT_FAILED',
+            `PowerShell printed output that is not valid JSON: ${output.slice(0, 200)}`,
+            { runner: RUNNER, script, stderr: '', durationMs, cause: error },
+        );
     }
 }
 
@@ -176,19 +173,4 @@ export function scriptInput(kind: string, contents: string): { path: string; cle
     const file = tempFile(kind, 'html');
     fs.writeFileSync(file, contents, 'utf8');
     return { path: file, cleanup: () => removeTempFile(file) };
-}
-
-/**
- * Read a file a script wrote, as UTF-8, and delete it; '' when it never
- * appeared. .NET's UTF-8 writer opens the file with a byte-order mark, which is
- * not part of the text.
- */
-export function readScriptOutput(file: string): string {
-    try {
-        return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-    } catch {
-        return '';
-    } finally {
-        removeTempFile(file);
-    }
 }

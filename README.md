@@ -8,27 +8,10 @@ A [Gmail](#gmail) mailbox takes the same operations through Google's API instead
 need a Google Cloud client of your own.
 
 - **Windows** — PowerShell and Outlook's COM object model.
-- **macOS** — AppleScript. Requires **legacy** Outlook for Mac: New Outlook implements only a slice of the AppleScript
-  dictionary (accounts don't enumerate, the inbox reports no messages), so every call fails with `ACCOUNT_NOT_FOUND`
-  there rather than quietly doing the wrong thing. A Microsoft 365 mailbox Outlook syncs through Microsoft's cloud is
-  listed only in Outlook's profile, which macOS lets an app read once it has **Full Disk Access** — the app running
-  this package, or the terminal or editor it was started from. Without it, calls about such a mailbox fail with
-  `PERMISSION_DENIED`, naming the app to turn on. Mail from such a mailbox can be filed as a draft
-  (`openDraftWindow: false`) but not sent or shown as it is composed: Outlook offers no way to set the mailbox it sends
-  from, so the draft is filed through its compose window, which opens for a moment, and only once that window names
-  the mailbox. A reply to mail in the mailbox is from it; a new email is from Outlook's default mailbox, and from any
-  other it fails with `INVALID_REQUEST`, leaving nothing behind. With
-  `allowOtherSender`, a new email is shown all the same, and `sendsFrom` names the mailbox it is from, for the person to
-  change in the window. Into such a mailbox's folders Outlook ignores a
-  scripted move, so `moveOutlookEmails` files each email it ignored through Outlook's own *Message → Move → Choose
-  Folder…* instead. Outlook comes to the front for a moment, and the app that was in front is put back. The email is
-  opened, and so marked read. The app running this package needs **Accessibility** access (*Device Control and Data
-  Access* on macOS 27) to use the menu: without it, that email fails, naming the setting. The dialog's search matches
-  folder names only and doesn't say which match it would file into. So the dialog is used only when its search finds
-  that one folder, and an email bound for a folder that shares a name with another (`Inbox` shares one with *On My
-  Computer*'s) fails, naming the folders it found.
-- **Anywhere else** — Gmail only. For Outlook, `capabilities()` reports nothing supported and every call rejects with
-  `UNSUPPORTED_PLATFORM`.
+- **macOS** — AppleScript. Requires **legacy** Outlook for Mac: New Outlook implements too little of it, and every call
+  fails there with `ACCOUNT_NOT_FOUND`. A Microsoft 365 mailbox also takes a permission or two, and has limits: see
+  [Outlook for Mac](docs/macos.md).
+- **Anywhere else** — Gmail only. For Outlook, every call rejects with `UNSUPPORTED_PLATFORM`.
 
 ## Install
 
@@ -42,61 +25,55 @@ hosted API client.
 ## Usage
 
 ```ts
-import { getOutlookAccounts, readInboxEmails, readEmailBody, replyOutlookEmail } from '@dawnlit/outlook-bridge';
+import { createOutlookBridge } from '@dawnlit/outlook-bridge';
 
-const [account] = await getOutlookAccounts();
+const outlook = createOutlookBridge();
+const [account] = await outlook.getAccounts();
 
-const recent = await readInboxEmails(account, { daysBack: 7, limit: 20 });
+const recent = await outlook.listEmails(account, { daysBack: 7, limit: 20 });
 
-// A listing row can be passed straight back in as the email to act on.
-const email = recent[0];
-const { body } = await readEmailBody(email);
+// An email can be passed straight back in as the one to act on.
+const email = await outlook.readEmailBody(recent[0]);
+console.log(email.body); // the sender's own text; the thread it quotes is in email.quoted
 
-await replyOutlookEmail({
-    emailAccount: account,
-    entryId: email.entryId,
-    storeId: email.storeId,
+await outlook.replyToEmail(account, email, {
     htmlBody: '<p>Thanks — received.</p>',
-    openDraftWindow: false, // file the reply in Drafts without opening a window
+    as: 'draft', // file the reply in Drafts without opening a window
 });
 ```
 
-Every operation takes its required arguments positionally and everything optional as one options object, with the
-same defaults and the same validation on both platforms.
+An operation on a mailbox takes its address first, and one on an email takes the email. Everything else goes in one
+object at the end, with the same defaults and the same validation everywhere. Whatever reads an email returns the same
+`Email`.
 
 ### Operations
 
-| Area                   | Operations                                                                                                                                                                                                                                                                                                                                                                                       |
-|------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Accounts               | `getOutlookAccounts`                                                                                                                                                                                                                                                                                                                                                                             |
-| Reading                | `readInboxEmails` (the Inbox root, or any folder by name or path), `searchInboxByFilter` (walks the whole Inbox tree by subject glob or pattern, date window, attachments, folders), `readEmailBody` (the sender's own text, split from the quoted thread), `readSelectedEmail`, `openOutlookEmail`, `locateEmail` (finds an email again by subject, sender and time once its id has gone stale) |
-| Folders                | `listInboxFolders` (the Inbox's folders, or with `from: 'mailbox'` every mail folder from the top of the mailbox), `moveOutlookEmails` (under the Inbox, a well-known folder, or beside the Inbox by full path, `\\mailbox\Processed`; creates a missing destination chain on request)                                                                                                          |
-| Composing              | `sendOutlookEmail` (to/cc/bcc, several attachments, a named signature, from HTML or a saved template, send or draft; a draft filed without a window returns its id, so a caller can later send exactly the drafts it made), `replyOutlookEmail` (reply or reply-all, from HTML or a saved template; a reply filed without a window returns its draft's id too)                                                                                                                             |
-| Drafts                 | `listOutlookDrafts`, `sendDrafts` (a chosen subset), `sendAllDrafts`, `deleteOutlookDrafts`                                                                                                                                                                                                                                                                                                      |
-| Attachments            | `saveEmailAttachment`, `saveEmailAttachments`                                                                                                                                                                                                                                                                                                                                                    |
-| Cleanup                | `deleteOutlookEmails` (refuses received and sent mail unless allowed; dry-run first), `purgeDeletedItems`                                                                                                                                                                                                                                                                                        |
-| Bounces                | `cleanUndeliverableEmails`, `readBounceReport` (which sent messages bounced, and for which recipients), `collectBouncedRecipients`, `readSentRecipientGroups`                                                                                                                                                                                                                                    |
-| Signatures & templates | `listOutlookSignatures`, `readOutlookSignatureHtml`, `readTemplateEmails`, `saveTemplateEmail`, `editEmailTemplate`                                                                                                                                                                                                                                                                              |
+| Area                   | Operations                                                                                                                                                                                                                                                                                                                                                     |
+|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Accounts               | `getAccounts`                                                                                                                                                                                                                                                                                                                                                  |
+| Reading                | `listEmails` (the Inbox root, or any folder by name or path), `searchInboxByFilter` (walks the whole Inbox tree by subject glob or pattern, date window, attachments, folders), `readEmailBody` (one email whole), `readSelectedEmail`, `openEmail`, `locateEmail` (finds an email again by subject, sender and time once its id has gone stale)               |
+| Composing              | `sendEmail` (to/cc/bcc, several attachments, a named signature, from HTML or a saved template), `replyToEmail` (reply or reply-all, from HTML or a saved template). `as` says what becomes of either: `'window'`, the default, opens it for a person to review; `'draft'` files it in Drafts and returns its id; `'send'` sends it                             |
+| Drafts                 | `listDrafts`, `sendDrafts`, `deleteDrafts` (by id, so a caller can later send exactly the drafts it made)                                                                                                                                                                                                                                                      |
+| Folders                | `listInboxFolders` (the Inbox's folders, or with `from: 'mailbox'` every mail folder from the top of the mailbox), `moveEmails` (under the Inbox, a well-known folder, or beside the Inbox by full path, `\\mailbox\Processed`; creates a missing destination chain on request), `deleteEmails` (refuses received and sent mail unless allowed; dry-run first) |
+| Attachments            | `saveEmailAttachments`                                                                                                                                                                                                                                                                                                                                         |
+| Bounces                | `listBounces` (the bounce-backs in the Inbox; pass their ids to `deleteEmails` with `allowProtected` to clear them away), `readBounceReport` (which sent messages bounced, and for which recipients)                                                                                                                                                           |
+| Signatures & templates | `listSignatures`, `readSignatureHtml`, `readTemplateEmails`, `saveTemplateEmail`                                                                                                                                                                                                                                                                               |
 
 Each is documented where it is declared, in `OutlookBridge` (see `dist/types.d.ts`), with every option and default.
 
-A few pure helpers need no Outlook: `threadSubject` (a subject with every stacked reply and forward prefix stripped, in
-any of the languages `RE:`, `AW:` or `回复:` come in — the subject a whole thread shares), `hasReplyPrefix`,
-`splitQuotedOriginal` (the sender's new text apart from the quoted thread) and `mailFolderRef`.
-
 ### Identifying an email
 
-Listings return an `entryId` and a `storeId`. Operations on one email accept an `EmailRef`: the entry id alone, or any
-object carrying `{ entryId, storeId? }` — so the row itself can be passed back. Passing the row is also the reliable way
-to keep a `storeId` with its own `entryId`; the store id is what lets an email resolve in a mailbox other than the
-default one.
+An `Email` carries an `entryId` and a `storeId`. Operations on one email accept an `EmailRef`: the entry id alone, or
+any object carrying `{ entryId, storeId? }` — so the email itself can be passed back. That is also the reliable way to
+keep a `storeId` with its own `entryId`; the store id is what lets an email resolve in a mailbox other than the default
+one.
 
 **Ids are not portable between platforms.** Windows returns MAPI EntryIDs; macOS returns Outlook for macOS small integer
 message ids, and has no store id (it reports `''` and ignores one passed in). macOS refuses a Windows EntryID outright,
 with `INVALID_REQUEST`; on Windows a macOS id simply resolves to nothing and fails as `NOT_FOUND`. A batch reports
 either as that item's failure. **Moving an email rewrites its id** on both, so ids saved before a move are stale
-afterward; `moveOutlookEmails` gives each email's new id in `movedEmails`. Keep the subject, sender and received time beside a saved id, and `locateEmail` finds the email again from
-them wherever it has moved under the Inbox, on either platform.
+afterward; `moveEmails` gives each email's new id in `movedEmails`. Keep the subject, sender and received time beside a
+saved id, and `locateEmail` finds the email again from them wherever it has moved under the Inbox, on either platform.
 
 Timestamps are local time as `yyyy-MM-dd HH:mm`, which sorts correctly as a string.
 
@@ -107,10 +84,7 @@ can hold several variants of a reply between `[[SECTION]] ... [[/SECTION]]` mark
 closing, with `{{PLACEHOLDER}}` tokens:
 
 ```ts
-await replyOutlookEmail({
-    emailAccount: account,
-    entryId: email.entryId,
-    storeId: email.storeId,
+await outlook.replyToEmail(account, email, {
     templateSubject: 'Standard reply',
     templateSection: 'ACCEPT',
     templatePlaceholders: { NOTE: 'We will confirm by Friday.' },
@@ -122,9 +96,8 @@ The template, the section, the placeholders and the signature are all resolved i
 Word-generated template never has to pass through the caller. Composition refuses rather than guesses: a missing section,
 an unknown placeholder, or a marker left unresolved fails with `INVALID_REQUEST` before anything is created.
 
-The same toolkit works on any HTML string: `composeTemplateBody`, `findTemplateMarkers`, and for `{Token}`-style fills,
-`replaceToken`, `removeTokenLine` (removes a token together with its table row or paragraph), `findTokens` and
-`findUnfilledTokens`.
+The same toolkit works on any HTML string: `composeTemplateBody`, and for `{Token}`-style fills, `replaceToken`,
+`removeTokenLine` (removes a token together with its table row or paragraph), `findTokens` and `findUnfilledTokens`.
 
 ## Gmail
 
@@ -142,7 +115,7 @@ const gmail = createGmailBridge({
     // Opens a page in the browser, for what Outlook would show in a window.
     open: url => openInBrowser(url),
 });
-const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
+const recent = await gmail.listEmails('me@example.com', { daysBack: 7 });
 ```
 
 - **Signing in.** `createGmailSignIn` does it for a desktop app, and is itself what `createGmailBridge` takes. It opens
@@ -160,8 +133,7 @@ const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
   people in your own Google Workspace organization can sign in. Publishing an *External* one takes Google's
   verification, as `gmail.modify` is a restricted scope.
 - **What it needs.** The scope `gmail.modify`; `gmail.readonly` is enough for reading. Every operation works but
-  `readSelectedEmail`, `editEmailTemplate` and `purgeDeletedItems`, which reject with `NOT_IMPLEMENTED`;
-  `gmail.supports(…)` says so first.
+  `readSelectedEmail`, which rejects with `NOT_IMPLEMENTED`: a browser can't be asked which email it is showing.
 - **A send is never repeated on a guess.** When one ends with no clear answer, cut off by a timeout or an abort included,
   it fails, saying the email may have gone. Only what Google said it turned away is tried again.
 - **Windows are browser tabs.** A draft to review, or an email to open, opens in Gmail through `open`.
@@ -196,11 +168,10 @@ const outlook = createOutlookBridge({
 ```
 
 - **Timeouts.** Unless `timeoutMs` is set, each run gets a budget sized for its work — a minute for a lookup, two for
-  composing or reading a folder, five for a mailbox walk or a batch, ten for purging. `timeoutMs` replaces all of them;
-  `0` disables timeouts; `null` goes back to the budgets. `editEmailTemplate` waits on a person and is never timed —
-  cancel it with a signal. On Gmail a budget starts again with each request, so waiting for Google's quota never uses it
-  up; a `timeoutMs` covers the whole call, that waiting included.
-- **Instances.** A bridge's settings apply to its own calls only, even when several bridges run at once.
+  composing or reading a folder, five for a mailbox walk or a batch. `timeoutMs` replaces all of them; `0` disables
+  timeouts; `null` goes back to the budgets. On Gmail a budget starts again with each request, so waiting for Google's
+  quota never uses it up; a `timeoutMs` covers the whole call, that waiting included.
+- **One call's own.** A bridge's settings apply to its own calls only, even when several bridges run at once.
   `outlook.withOptions({ ... })` derives a bridge with some settings changed — which is how a single call gets its own
   budget or cancellation:
 
@@ -211,12 +182,7 @@ const outlook = createOutlookBridge({
   // → rejects with ABORTED, interpreter killed
   ```
 
-- **Process-wide.** The exported functions run under process-wide settings that `configure()` changes. That is the
-  simpler choice for a program that owns its process; prefer `createOutlookBridge` in anything sharing one.
 - **Debugging.** `OUTLOOK_BRIDGE_DEBUG=1` logs every script to stderr without a code change.
-
-Capability discovery answers for the machine you are on: `capabilities()` returns a map of every operation to
-`true`/`false`, and `supports('searchInboxByFilter')` asks about one.
 
 ## Errors
 
@@ -227,7 +193,7 @@ branch on `code`, never on message text.
 import { OutlookError } from '@dawnlit/outlook-bridge';
 
 try {
-    await outlook.readInboxEmails(account, { folder: 'Invoices\\2026' });
+    await outlook.listEmails(account, { folder: 'Invoices\\2026' });
 } catch (error) {
     if (!(error instanceof OutlookError)) throw error; // a bug
     switch (error.code) {
@@ -239,22 +205,22 @@ try {
 }
 ```
 
-| code                   | class                      | meaning                                                                                                                                                        |
-|------------------------|----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `UNSUPPORTED_PLATFORM` | `UnsupportedPlatformError` | No Outlook automation exists on this OS.                                                                                                                       |
-| `NOT_IMPLEMENTED`      | `NotImplementedError`      | The platform could do this, but this corner isn't written (a folder root macOS has no term for).                                                               |
-| `ACCOUNT_NOT_FOUND`    | `AccountNotFoundError`     | No mailbox in the profile matches the address. Carries `account`.                                                                                              |
-| `NOT_FOUND`            | `NotFoundError`            | A `folder`, `email`, `attachment`, `template`, `signature` or `file` didn't resolve. Carries `kind`.                                                           |
-| `INVALID_REQUEST`      | `InvalidRequestError`      | The arguments can't produce a call — a wrong type, a missing value, a template edited into an unusable state, or a mailbox that can be read but not sent from. |
-| `PERMISSION_DENIED`    | `PermissionDeniedError`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen. The message names the app to give Full Disk Access. For Gmail, Google refused.  |
-| `SCRIPT_FAILED`        | `ScriptError`              | The script ran and failed. Carries `script`, `line`, `stderr`, `runner`, `durationMs`.                                                                         |
-| `API_FAILED`           | `GmailApiError`            | The Gmail API, or Google's sign-in, refused a request or couldn't be reached. Carries `status`, `reason`, `request`.                                           |
-| `OUTPUT_TOO_LARGE`     | `OutputTooLargeError`      | The script printed more than `maxBufferBytes`.                                                                                                                 |
-| `TIMEOUT`              | `TimeoutError`             | The run exceeded its time budget and was killed. Carries `timeoutMs`.                                                                                          |
-| `ABORTED`              | `AbortedError`             | The caller's `AbortSignal` fired.                                                                                                                              |
+| code                   | meaning                                                                                                                                                        | also carries                                       |
+|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------|
+| `UNSUPPORTED_PLATFORM` | No Outlook automation exists on this OS.                                                                                                                       |                                                    |
+| `NOT_IMPLEMENTED`      | This kind of mailbox has no counterpart for the operation (`readSelectedEmail` on Gmail).                                                                      |                                                    |
+| `ACCOUNT_NOT_FOUND`    | No mailbox in the profile matches the address.                                                                                                                 | `account`                                          |
+| `NOT_FOUND`            | A `folder`, `email`, `attachment`, `template`, `signature` or `file` didn't resolve.                                                                           | `kind`                                             |
+| `INVALID_REQUEST`      | The arguments can't produce a call — a wrong type, a missing value, a template edited into an unusable state, or a mailbox that can be read but not sent from. |                                                    |
+| `PERMISSION_DENIED`    | macOS refused Outlook's profile, so a mailbox only it lists could not be seen: the message names the app to give Full Disk Access. For Gmail, Google refused.  |                                                    |
+| `SCRIPT_FAILED`        | The script ran and failed.                                                                                                                                     | `script`, `line`, `stderr`, `runner`, `durationMs` |
+| `API_FAILED`           | The Gmail API, or Google's sign-in, refused a request or couldn't be reached.                                                                                  | `status`, `reason`, `request`                      |
+| `OUTPUT_TOO_LARGE`     | The script printed more than `maxBufferBytes`.                                                                                                                 | `script`, `runner`                                 |
+| `TIMEOUT`              | The run exceeded its time budget and was killed.                                                                                                               | `timeoutMs`, `script`, `runner`                    |
+| `ABORTED`              | The caller's `AbortSignal` fired.                                                                                                                              | `runner`                                           |
 
-Batch operations (moving, deleting, sending drafts, cleaning bounces) don't throw for one bad item: they report each
-failure in `failed` beside the items that worked.
+An operation on several items (moving, deleting, sending drafts) doesn't throw for one bad item: it reports each in
+`failed`, a list, beside what it did.
 
 ## Security
 

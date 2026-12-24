@@ -259,7 +259,7 @@ end leaveMoveDialog
  * resolves every id in the account's store — and one that doesn't fails as its
  * own item rather than being filed out of another mailbox.
  */
-export async function moveOutlookEmails(request: MoveRequest): Promise<MoveEmailsResult> {
+export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const folderPath = macRefPath(request.account, request.folder);
     const { valid, invalid } = partitionMessageIds(request.entryIds);
     if (valid.length === 0) return { folderPath, folderCreated: false, moved: 0, movedEmails: [], failed: invalid };

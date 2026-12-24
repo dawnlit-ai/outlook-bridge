@@ -15,8 +15,8 @@ import {
 import { base64Text, record, str, toArray } from './json';
 import { FolderId, isOutgoingRoot, NON_INCOMING_ROOTS, REPLY_PREFIX_SOURCE, subjectGlobSource } from '../mail';
 import { failureTag } from '../errors';
-import type { RawEmail, ReadInboxRequest, SearchRequest } from '../backend';
-import type { EmailLocator, InboxEmail, InboxSearchMatch, SelectedEmail } from '../types';
+import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
+import type { EmailLocator } from '../types';
 
 /**
  * The COM property carrying each kind of folder's timestamp. Sent Items and
@@ -42,27 +42,24 @@ const BODY_B64_PS = `[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetB
 const ATTACHMENT_NAMES_PS = `$attachmentNames = @()
 try { foreach ($att in $item.Attachments) { $attachmentNames += [string]$att.FileName } } catch {}`;
 
-/** One email row as the single-email readers print it, with `BODY_B64_PS` and `ATTACHMENT_NAMES_PS`, decoded. */
-function emailRow(row: Record<string, unknown>): Omit<InboxSearchMatch, 'storeId' | 'folderPath'> {
+/** One email as every reader here prints it, with `BODY_B64_PS` and `ATTACHMENT_NAMES_PS`, decoded. */
+function emailRow(value: unknown): RawEmail {
+    const row = record(value);
     return {
         entryId: str(row.entryId),
+        storeId: str(row.storeId),
+        folderPath: str(row.folderPath),
         subject: str(row.subject),
         senderName: str(row.senderName),
         senderEmail: str(row.senderEmail),
         receivedTime: str(row.receivedTime),
-        body: base64Text(row.body),
         attachmentNames: toArray(row.attachmentNames).map(str),
+        body: base64Text(row.body),
     };
 }
 
-/** That row plus where the email sits — a search match, or the selected email. */
-function locatedEmailRow(row: Record<string, unknown>): InboxSearchMatch {
-    const { entryId, ...email } = emailRow(row);
-    return { entryId, storeId: str(row.storeId), ...email, folderPath: str(row.folderPath) };
-}
-
 /** Recent mail from the Inbox root or one folder, newest first. */
-export async function readInboxEmails(request: ReadInboxRequest): Promise<InboxEmail[]> {
+export async function listEmails(request: ListEmailsRequest): Promise<RawEmail[]> {
     const dateProp = dateProperty(request.folder.rootId);
     const outgoing = isOutgoingRoot(request.folder.rootId);
     const output = await runPowerShellJson(`${accountScript(request.account)}
@@ -84,11 +81,10 @@ for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
     try { $stamp = $item.${dateProp} } catch {}
     # Sorted newest first, so the first item older than the window ends it.
     if ($stamp -ne $null -and $stamp -lt $cutoff) { break }
-    $preview = ''
+    $bodyRaw = ''
     if ($previewChars -gt 0) {
-        $bodyText = ''
-        try { $bodyText = [string]$item.Body } catch {}
-        $preview = if ($bodyText.Length -gt $previewChars) { $bodyText.Substring(0, $previewChars) } else { $bodyText }
+        try { $bodyRaw = [string]$item.Body } catch {}
+        if ($bodyRaw.Length -gt $previewChars) { $bodyRaw = $bodyRaw.Substring(0, $previewChars) }
     }
 ${ATTACHMENT_NAMES_PS}
     $who = ''
@@ -109,37 +105,48 @@ ${ATTACHMENT_NAMES_PS}
         senderName      = $who
         senderEmail     = $whoEmail
         receivedTime    = if ($stamp -ne $null) { ${stampPs('$stamp')} } else { '' }
-        bodyPreview     = $preview
+        body            = ${BODY_B64_PS}
         attachmentNames = @($attachmentNames)
     }
 }
 ConvertTo-Json -Depth 4 -InputObject @($rows)
 `, 'standard');
-    return toArray(output).map(row => {
-        const e = record(row);
-        const attachmentNames = toArray(e.attachmentNames).map(str);
-        return {
-            entryId: str(e.entryId),
-            storeId: str(e.storeId),
-            subject: str(e.subject),
-            senderName: str(e.senderName),
-            senderEmail: str(e.senderEmail),
-            receivedTime: str(e.receivedTime),
-            bodyPreview: str(e.bodyPreview),
-            attachmentNames,
-            attachmentCount: attachmentNames.length,
-            folderPath: str(e.folderPath),
-        };
-    });
+    return toArray(output).map(emailRow);
 }
 
 /**
- * One email's full plain-text body, by id.
+ * Everything an email says about itself and where it sits, as one JSON row.
+ * Requires `$item`.
  *
  * `Body`, not `HTMLBody`: Outlook's own plain-text rendering is what every other
  * reader here consumes, and markup costs an order of magnitude more for the same
  * sentences. The tradeoff is that an HTML table's rows flatten.
  */
+const WHOLE_EMAIL_PS = `
+${ATTACHMENT_NAMES_PS}
+$bodyRaw = ''
+try { $bodyRaw = [string]$item.Body } catch {}
+$storeId = ''
+try { $storeId = [string]$item.Parent.Store.StoreID } catch {}
+$folderPath = ''
+try { $folderPath = [string]$item.Parent.FolderPath } catch {}
+${SENDER_SMTP_PS}
+$received = ''
+try { $received = ${stampPs('$item.ReceivedTime')} } catch {}
+ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
+    entryId         = [string]$item.EntryID
+    storeId         = $storeId
+    subject         = ([string]$item.Subject).Trim()
+    senderName      = [string]$item.SenderName
+    senderEmail     = $senderSmtp
+    receivedTime    = $received
+    body            = ${BODY_B64_PS}
+    attachmentNames = @($attachmentNames)
+    folderPath      = $folderPath
+})
+`;
+
+/** One email read whole, by id. */
 export async function readEmailBody(email: EmailLocator): Promise<RawEmail> {
     const output = await runPowerShellJson(`${SESSION_PS}
 ${itemLookupScript(email)}
@@ -149,24 +156,9 @@ try { $class = [int]$item.Class } catch {}
 if ($class -ne 43 -and $class -ne 46) {
     throw "${failureTag('NOT_FOUND', 'email')}The item with entry id '$lookupId' is not an email (class $class)."
 }
-$bodyRaw = ''
-try { $bodyRaw = [string]$item.Body } catch {}
-${ATTACHMENT_NAMES_PS}
-${SENDER_SMTP_PS}
-$received = ''
-try { $received = ${stampPs('$item.ReceivedTime')} } catch {}
-ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
-    entryId         = [string]$item.EntryID
-    subject         = ([string]$item.Subject).Trim()
-    senderName      = [string]$item.SenderName
-    senderEmail     = $senderSmtp
-    receivedTime    = $received
-    body            = ${BODY_B64_PS}
-    attachmentNames = @($attachmentNames)
-})
-`, 'quick');
-    const detail = emailRow(record(output));
-    return { ...detail, entryId: detail.entryId || email.entryId };
+${WHOLE_EMAIL_PS}`, 'quick');
+    const read = emailRow(output);
+    return { ...read, entryId: read.entryId || email.entryId };
 }
 
 /**
@@ -179,7 +171,7 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
  * every subject is re-checked, so a store that can't run the query (IMAP stores
  * accept it and match nothing) returns the same set, only slower.
  */
-export async function searchInboxByFilter(request: SearchRequest): Promise<InboxSearchMatch[]> {
+export async function searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]> {
     const subjectFiltered = !!(request.subjectLike || request.subjectPattern || request.excludeReplies);
     // The server-side prefilter speaks DASL, whose `like` wildcards are % and _.
     // A literal % or _ in the glob is left as a wildcard there: that can only
@@ -299,11 +291,11 @@ ${SENDER_SMTP_PS}
 }
 ConvertTo-Json -Depth 4 -InputObject @($rows)
 `, 'scan');
-    return toArray(output).map(row => locatedEmailRow(record(row)));
+    return toArray(output).map(emailRow);
 }
 
-/** The email currently selected — or open — in Outlook. */
-export async function readSelectedEmail(): Promise<SelectedEmail> {
+/** The email currently selected — or open — in Outlook, read whole. */
+export async function readSelectedEmail(): Promise<RawEmail> {
     const output = await runPowerShellJson(`
 $outlook = New-Object -ComObject Outlook.Application
 $item = $null
@@ -323,29 +315,8 @@ if ($item -eq $null) {
 if ([string]$item.MessageClass -notlike 'IPM.Note*') {
     throw "${failureTag('INVALID_REQUEST')}The item selected in Outlook is not an email."
 }
-${ATTACHMENT_NAMES_PS}
-$bodyRaw = ''
-try { $bodyRaw = [string]$item.Body } catch {}
-$storeId = ''
-try { $storeId = [string]$item.Parent.Store.StoreID } catch {}
-$folderPath = ''
-try { $folderPath = [string]$item.Parent.FolderPath } catch {}
-${SENDER_SMTP_PS}
-$received = ''
-try { $received = ${stampPs('$item.ReceivedTime')} } catch {}
-ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
-    entryId         = [string]$item.EntryID
-    storeId         = $storeId
-    subject         = ([string]$item.Subject).Trim()
-    senderName      = [string]$item.SenderName
-    senderEmail     = $senderSmtp
-    receivedTime    = $received
-    body            = ${BODY_B64_PS}
-    attachmentNames = @($attachmentNames)
-    folderPath      = $folderPath
-})
-`, 'quick');
-    return locatedEmailRow(record(output));
+${WHOLE_EMAIL_PS}`, 'quick');
+    return emailRow(output);
 }
 
 /**
@@ -355,7 +326,7 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
  * before its mail was filed can stop resolving. That fails as NOT_FOUND rather
  * than guessing — the caller is the one who knows what the email was.
  */
-export async function openOutlookEmail(email: EmailLocator): Promise<void> {
+export async function openEmail(email: EmailLocator): Promise<void> {
     await runPowerShell(`${SESSION_PS}
 ${itemLookupScript(email)}
 $item.Display()

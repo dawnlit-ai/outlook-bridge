@@ -7,8 +7,8 @@
 // least two have to be given, because a subject alone names every message in a
 // thread. A miss stays a miss rather than returning somebody else's email.
 import { threadSubject } from '../mail';
-import { InvalidRequestError } from '../errors';
-import type { InboxSearchMatch } from '../types';
+import { OutlookError } from '../errors';
+import type { RawEmail } from '../backend';
 
 /** The fields a match is judged on, trimmed; blank means not given. */
 export interface WantedEmail {
@@ -45,8 +45,7 @@ function recordedCount(wanted: WantedEmail): number {
 /** INVALID_REQUEST unless the description gives enough to tell one email from its thread. */
 export function requireDescribed(wanted: WantedEmail): void {
     if (recordedCount(wanted) < 2) {
-        throw new InvalidRequestError(
-            'Describe the email by at least two of subject, sender and receivedTime (as yyyy-MM-dd HH:mm): '
+        throw new OutlookError('INVALID_REQUEST', 'Describe the email by at least two of subject, sender and receivedTime (as yyyy-MM-dd HH:mm): '
             + 'a subject alone names every message in its thread.',
         );
     }
@@ -81,7 +80,7 @@ export function daysBackFor(receivedTime: string | undefined, fallback: number, 
 }
 
 /** Whether a found email came from the sender described. */
-function senderMatches(wanted: string, match: InboxSearchMatch): boolean {
+function senderMatches(wanted: string, match: RawEmail): boolean {
     const want = wanted.toLowerCase();
     const address = ADDRESS.exec(want)?.[0];
     if (address) return address === match.senderEmail.trim().toLowerCase();
@@ -96,7 +95,7 @@ function senderMatches(wanted: string, match: InboxSearchMatch): boolean {
  * ranked, so an exact minute beats the same day: a sender who wrote twice in
  * one afternoon still resolves to the email described.
  */
-function matchScore(wanted: WantedEmail, match: InboxSearchMatch): number {
+function matchScore(wanted: WantedEmail, match: RawEmail): number {
     if (recordedCount(wanted) < 2) return 0;
 
     const wantSubject = wanted.subject ? subjectKey(wanted.subject) : '';
@@ -113,8 +112,8 @@ function matchScore(wanted: WantedEmail, match: InboxSearchMatch): number {
 }
 
 /** The best match, or null when nothing agrees with the description. */
-export function bestMatch(wanted: WantedEmail, matches: readonly InboxSearchMatch[]): InboxSearchMatch | null {
-    let best: InboxSearchMatch | null = null;
+export function bestMatch(wanted: WantedEmail, matches: readonly RawEmail[]): RawEmail | null {
+    let best: RawEmail | null = null;
     let bestScore = 0;
     for (const match of matches) {
         const score = matchScore(wanted, match);

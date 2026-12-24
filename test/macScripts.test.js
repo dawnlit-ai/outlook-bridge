@@ -53,35 +53,31 @@ const outlook = createOperations(macBackend);
  * its passes. Ids are the small integers Outlook for Mac uses.
  */
 const CASES = {
-    getOutlookAccounts: {run: () => outlook.getOutlookAccounts()},
-    sendOutlookEmail: {
-        run: () => outlook.sendOutlookEmail({
-            emailAccount: ACCOUNT,
+    getAccounts: {run: () => outlook.getAccounts()},
+    sendEmail: {
+        run: () => outlook.sendEmail(ACCOUNT, {
             to: '"Doe, Jo" <a@example.com>, b@example.com',
             cc: 'c@example.com',
             bcc: ['d@example.com'],
             subject: "Quarter's figures",
             htmlBody: '<p>Hello "world" \\ backslash</p>',
             attachments: [tempFileWith('report.pdf')],
-            openDraftWindow: false,
+            as: 'draft',
         }),
     },
-    replyOutlookEmail: {
-        run: () => outlook.replyOutlookEmail({
-            emailAccount: ACCOUNT,
-            entryId: '1263',
+    replyToEmail: {
+        run: () => outlook.replyToEmail(ACCOUNT, '1263', {
             htmlBody: '<p>Thanks — noted.</p>',
             replyAll: true,
-            openDraftWindow: false,
+            as: 'draft',
         }),
     },
-    sendAllDrafts: {run: () => outlook.sendAllDrafts(ACCOUNT)},
-    readInboxEmails: {
-        run: () => outlook.readInboxEmails(ACCOUNT, {daysBack: 30, limit: 10, folder: 'Inbox\\Clients'}),
+    listEmails: {
+        run: () => outlook.listEmails(ACCOUNT, {daysBack: 30, limit: 10, folder: 'Inbox\\Clients'}),
         responses: ['1263\t2026-08-01 09:30\n'],
     },
-    readInboxEmailsNoPreview: {
-        run: () => outlook.readInboxEmails(ACCOUNT, {folder: 'Sent Items', previewChars: 0}),
+    listEmailsNoPreview: {
+        run: () => outlook.listEmails(ACCOUNT, {folder: 'Sent Items', previewChars: 0}),
         responses: ['1263\t2026-08-01 09:30\n'],
     },
     searchInboxByFilter: {
@@ -103,52 +99,41 @@ const CASES = {
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', '', 'body')],
     },
     readEmailBody: {
-        run: () => outlook.readEmailBody('1263', {includeQuoted: true}),
+        run: () => outlook.readEmailBody('1263'),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', '', 'body')],
     },
-    openOutlookEmail: {run: () => outlook.openOutlookEmail('1263')},
+    openEmail: {run: () => outlook.openEmail('1263')},
     listInboxFolders: {run: () => outlook.listInboxFolders(ACCOUNT, {maxDepth: 3})},
     listMailboxFolders: {run: () => outlook.listInboxFolders(ACCOUNT, {maxDepth: 3, from: 'mailbox'})},
-    moveOutlookEmails: {
-        run: () => outlook.moveOutlookEmails(ACCOUNT, ['1263', '1264'], "Clients\\Bob's mail\\2026", {createIfMissing: true}),
+    moveEmails: {
+        run: () => outlook.moveEmails(ACCOUNT, ['1263', '1264'], "Clients\\Bob's mail\\2026", {createIfMissing: true}),
         responses: [row('2', 'true')],
     },
-    listOutlookDrafts: {run: () => outlook.listOutlookDrafts(ACCOUNT, {limit: 50, previewChars: 200})},
-    deleteOutlookDrafts: {run: () => outlook.deleteOutlookDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
+    listDrafts: {run: () => outlook.listDrafts(ACCOUNT, {limit: 50, previewChars: 200})},
+    deleteDrafts: {run: () => outlook.deleteDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
     sendDrafts: {run: () => outlook.sendDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
-    deleteOutlookEmails: {run: () => outlook.deleteOutlookEmails(ACCOUNT, ['1263'], {allowProtected: true})},
-    deleteOutlookEmailsDryRun: {run: () => outlook.deleteOutlookEmails(ACCOUNT, ['1263'], {dryRun: true})},
-    purgeDeletedItems: {
-        run: () => outlook.purgeDeletedItems(ACCOUNT, {olderThanDays: 30}),
-        responses: [row('1263', 'false'), row('1', '0')],
-    },
+    deleteEmails: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'], {allowProtected: true})},
+    deleteEmailsDryRun: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'], {dryRun: true})},
     saveEmailAttachments: {
         // A destDir of its own: with the runner stubbed nothing is saved, and
         // the private directory a call makes by default would be left behind.
         run: () => outlook.saveEmailAttachments('1263', ['invoice.pdf'], {destDir: tempDir()}),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', 'invoice.pdf' + LS)],
     },
-    cleanUndeliverableEmails: {
-        run: () => outlook.cleanUndeliverableEmails(ACCOUNT, {daysBack: 30, dryRun: false}),
-        responses: [
-            row('1263', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'mailer-daemon@x.com', '2026-08-01 09:30'),
-            row('1263', 'failed for bob@example.com'),
-            row('1'),
-        ],
-    },
-    collectBouncedRecipients: {
-        run: () => outlook.collectBouncedRecipients(ACCOUNT, {daysBack: 30}),
+    listBounces: {
+        run: () => outlook.listBounces(ACCOUNT, {daysBack: 30}),
         responses: [
             row('1263', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'mailer-daemon@x.com', '2026-08-01 09:30'),
             row('1263', 'failed for bob@example.com'),
         ],
     },
-    readSentRecipientGroups: {
-        run: () => outlook.readSentRecipientGroups(ACCOUNT, {daysBack: 30, limit: 100}),
-        responses: [row('1263', 'Rate request', '2026-08-01 09:30')],
+    readBounceReport: {
+        run: () => outlook.readBounceReport(ACCOUNT, {daysBack: 30}),
+        // Nothing in the Inbox or Deleted Items, then what was sent.
+        responses: ['', '', row('1263', 'Rate request', '2026-08-01 09:30')],
     },
-    listOutlookSignatures: {run: () => outlook.listOutlookSignatures()},
-    readOutlookSignatureHtml: {run: () => outlook.readOutlookSignatureHtml('Default "work"')},
+    listSignatures: {run: () => outlook.listSignatures()},
+    readSignatureHtml: {run: () => outlook.readSignatureHtml('Default "work"')},
     readTemplateEmails: {
         run: () => outlook.readTemplateEmails(ACCOUNT, {subject: 'Rate reply'}),
         responses: [row('1', 'Templates') + row('1263', 'Rate reply', '2026-08-01 09:30')],
@@ -160,10 +145,6 @@ const CASES = {
     saveTemplateEmail: {
         run: () => outlook.saveTemplateEmail(ACCOUNT, {subject: 'Rate reply', htmlBody: '<p>{{SIGNATURE}}</p>'}),
         responses: [row('Templates', 'false')],
-    },
-    editEmailTemplate: {
-        run: () => outlook.editEmailTemplate('Rate reply', '<p>body</p>'),
-        responses: ['<p>edited</p>'],
     },
 };
 
@@ -191,9 +172,10 @@ test('every operation generates its scripts without throwing', async () => {
 });
 
 test('the two-pass readers really do reach their second pass', async () => {
-    for (const name of ['readInboxEmails', 'searchInboxByFilter', 'purgeDeletedItems', 'readSentRecipientGroups', 'readTemplateEmails', 'saveEmailAttachments']) {
+    for (const name of ['listEmails', 'searchInboxByFilter', 'listBounces', 'readTemplateEmails', 'saveEmailAttachments']) {
         assert.ok((await scriptsOf(name)).length >= 2, `${name} stopped after one script`);
     }
+    assert.equal((await scriptsOf('readBounceReport')).length, 4, 'two folders of bounces, then Sent Items in two passes');
 });
 
 // ── Guards for the failures compiling cannot catch ───────────────────────
@@ -244,8 +226,8 @@ test('a Windows EntryID is refused before any script is built', async () => {
     const windowsEntryId = '00000000AABBCCDD1122334455667788';
     for (const call of [
         () => outlook.readEmailBody(windowsEntryId),
-        () => outlook.openOutlookEmail(windowsEntryId),
-        () => outlook.replyOutlookEmail({emailAccount: ACCOUNT, entryId: windowsEntryId, htmlBody: '<p>x</p>'}),
+        () => outlook.openEmail(windowsEntryId),
+        () => outlook.replyToEmail(ACCOUNT, windowsEntryId, {htmlBody: '<p>x</p>'}),
     ]) {
         const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], call);
         assert.equal(error.code, 'INVALID_REQUEST');
@@ -256,7 +238,7 @@ test('a Windows EntryID is refused before any script is built', async () => {
 
 test('a batch reports an unusable id beside the others rather than discarding them', async () => {
     const {error} = await captureScripts(macRun, ['runOsaScript'], async () => {
-        const result = await outlook.moveOutlookEmails(ACCOUNT, ['not-a-mac-id'], 'Archive');
+        const result = await outlook.moveEmails(ACCOUNT, ['not-a-mac-id'], 'Archive');
         assert.equal(result.moved, 0);
         assert.deepEqual(result.failed.map(f => f.entryId), ['not-a-mac-id']);
     });

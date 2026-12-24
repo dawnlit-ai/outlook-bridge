@@ -1,9 +1,10 @@
 // The AppleScript fragments more than one macOS operation is built from.
 import { asInt, asString, field, splitPositionalList } from './run';
 import { profileRefusal, readProfileAccounts } from './profile';
-import { failureTag, InvalidRequestError, NotImplementedError } from '../errors';
+import { failureTag, OutlookError } from '../errors';
 import { FolderId, isOutgoingRoot, MAILBOX_ROOT } from '../mail';
-import type { InboxSearchMatch, ItemFailure, MailFolderRef } from '../types';
+import type { MailFolderRef, RawEmail } from '../backend';
+import type { ItemFailure } from '../types';
 
 /**
  * An account as the generated AppleScript reaches it.
@@ -230,9 +231,10 @@ function rootTerm(ref: MailFolderRef, folderLabel = ''): string {
     const term = MAC_ROOT_TERMS[ref.rootId];
     if (!term) {
         const asked = folderLabel ? ` (asked for '${folderLabel}')` : '';
-        throw new NotImplementedError(
-            `Reading the '${ref.rootLabel}' folder${asked}`,
-            `macOS, whose readable roots are ${Object.values(MAC_ROOT_TERMS).join(', ')}`,
+        throw new OutlookError(
+            'NOT_IMPLEMENTED',
+            `Reading the '${ref.rootLabel}' folder${asked} is not implemented for Outlook on macOS, `
+            + `whose readable roots are ${Object.values(MAC_ROOT_TERMS).join(', ')}.`,
         );
     }
     return term;
@@ -281,8 +283,7 @@ ${rootFolderSnippet(acct, term, 'scopeFolder')}${walk}`;
 export function macMessageId(entryId: string): string {
     const id = String(entryId ?? '').trim();
     if (!/^\d+$/.test(id)) {
-        throw new InvalidRequestError(
-            `'${entryId}' is not an Outlook for Mac message id. Mac ids are small integers `
+        throw new OutlookError('INVALID_REQUEST', `'${entryId}' is not an Outlook for Mac message id. Mac ids are small integers `
             + '(e.g. "1263") listed on this machine; a Windows EntryID cannot be resolved here.',
         );
     }
@@ -412,7 +413,7 @@ const MessageDetail = {
 } as const;
 
 /** A `messageDetailFields` row, decoded; `body` is '' when the row was built without one. */
-export function parseMessageDetail(parts: readonly string[]): Omit<InboxSearchMatch, 'storeId' | 'folderPath'> {
+export function parseMessageDetail(parts: readonly string[]): Omit<RawEmail, 'storeId' | 'folderPath'> {
     return {
         entryId: field(parts, MessageDetail.id),
         subject: field(parts, MessageDetail.subject).trim(),

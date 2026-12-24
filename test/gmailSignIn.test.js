@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
-const {createGmailSignIn, GmailSignInError, OutlookError, parseGoogleClient} = require('../dist/index.js');
+const {createGmailSignIn, OutlookError, parseGoogleClient} = require('../dist/index.js');
 
 const SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const visit = url => new Promise((resolve, reject) => http.get(url, res => {
@@ -68,7 +68,7 @@ test('signing in keeps the mailbox, and gives a token until Google refuses it', 
     assert.equal(asked[1].grant_type, 'refresh_token');
     await google.signOut('Me@Example.com');
     assert.deepEqual([state.records, await google.accounts()], [[], []]);
-    await assert.rejects(google.accessToken('me@example.com'), GmailSignInError);
+    await assert.rejects(google.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /isn't signed in/.test(error.message));
 });
 
 test('the wrong mailbox, or one without permission, is refused and nothing is kept', async t => {
@@ -96,7 +96,7 @@ test('only the browser that was sent can finish a sign-in, and it can be called 
 test('a sign-in Google says is over is forgotten; one it only could not answer for is kept', async t => {
     const record = {id: '1', refreshToken: 'r', clientId: 'cid', email: 'me@example.com', scope: SCOPE};
     const over = setup(t, {records: [record], token: () => ({error: 'invalid_grant'})});
-    await assert.rejects(over.google.accessToken('me@example.com'), error => error instanceof GmailSignInError && /lapsed/.test(error.message));
+    await assert.rejects(over.google.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /lapsed/.test(error.message));
     assert.deepEqual(over.state.records, []);
     const busy = setup(t, {records: [record], token: () => ({error: 'temporarily_unavailable'})});
     await assert.rejects(busy.google.accessToken('me@example.com'), /refused: temporarily_unavailable/);

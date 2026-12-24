@@ -1,11 +1,11 @@
 // Reading a Gmail mailbox: one folder, one email, or the whole Inbox tree.
-import { AccountNotFoundError, InvalidRequestError, NotFoundError } from '../errors';
+import { hasCode, OutlookError } from '../errors';
 import { FolderId, isOutgoingRoot, REPLY_PREFIX, subjectGlobSource } from '../mail';
 import type { RunBudget } from '../runtime';
-import type { ListFoldersRequest, RawEmail, ReadInboxRequest, SearchRequest } from '../backend';
-import type { EmailLocator, InboxEmail, InboxFolderInfo, InboxSearchMatch } from '../types';
+import type { ListEmailsRequest, ListFoldersRequest, RawEmail, SearchRequest } from '../backend';
+import type { EmailLocator, InboxFolderInfo } from '../types';
 import { type GmailAccess, GmailSession, QUOTA_COST } from './client';
-import { findFolder, type GmailFolder, inboxOf, isNamed, readFolders } from './labels';
+import { findFolder, folderOf, type GmailFolder, inboxOf, isNamed, readFolders } from './labels';
 import { attachmentNames, bodyText, type GmailMessage, header, recipientsOf, senderOf, stamp } from './message';
 
 export const DAY_MS = 86_400_000;
@@ -18,7 +18,7 @@ const PAGE = 500;
 /** A session with one of the signed-in mailboxes, under the address it signed in as. */
 export async function openSession(access: GmailAccess, account: string, budget: RunBudget): Promise<GmailSession> {
     const known = (await access.accounts()).find(a => a.toLowerCase() === account.toLowerCase());
-    if (!known) throw new AccountNotFoundError(account, `'${account}' isn't signed in to Google.`);
+    if (!known) throw new OutlookError('ACCOUNT_NOT_FOUND', `'${account}' isn't signed in to Google.`, { account });
     return new GmailSession(known, access, budget);
 }
 
@@ -35,17 +35,17 @@ export async function fetchEmail(
     budget: RunBudget,
 ): Promise<{ session: GmailSession; message: GmailMessage }> {
     if (!MESSAGE_ID.test(email.entryId)) {
-        throw new InvalidRequestError(`'${email.entryId}' is not a Gmail message id. Ids from Outlook don't work here: list the mail again.`);
+        throw new OutlookError('INVALID_REQUEST', `'${email.entryId}' is not a Gmail message id. Ids from Outlook don't work here: list the mail again.`);
     }
     const accounts = await access.accounts();
     const named = accounts.filter(a => a.toLowerCase() === email.storeId?.toLowerCase());
-    let missed: unknown = new AccountNotFoundError(email.storeId ?? '', 'No mailbox is signed in to Google.');
+    let missed: unknown = new OutlookError('ACCOUNT_NOT_FOUND', 'No mailbox is signed in to Google.', { account: email.storeId ?? '' });
     for (const account of named.length > 0 ? named : accounts) {
         const session = await openSession(access, account, budget);
         try {
             return { session, message: await getFull(session, email.entryId) };
         } catch (error) {
-            if (!(error instanceof NotFoundError)) throw error;
+            if (!hasCode(error, 'NOT_FOUND')) throw error;
             missed = error;
         }
     }
@@ -162,7 +162,7 @@ export async function fetchAll<T, M>(
         try {
             return { item, message: await fetchOne(item) };
         } catch (error) {
-            if (error instanceof NotFoundError) return null;
+            if (hasCode(error, 'NOT_FOUND')) return null;
             throw error;
         }
     });
@@ -197,7 +197,7 @@ export async function listInboxFolders(access: GmailAccess, request: ListFolders
 }
 
 /** Recent mail from the Inbox root or one folder, newest first. */
-export async function readInboxEmails(access: GmailAccess, request: ReadInboxRequest): Promise<InboxEmail[]> {
+export async function listEmails(access: GmailAccess, request: ListEmailsRequest): Promise<RawEmail[]> {
     const session = await openSession(access, request.account, 'standard');
     const folder = findFolder(await readFolders(session), request.folder, request.folderLabel);
     const outgoing = isOutgoingRoot(request.folder.rootId);
@@ -206,15 +206,14 @@ export async function readInboxEmails(access: GmailAccess, request: ReadInboxReq
     return found.map(({ item: id, message: email }) => ({
         entryId: id,
         storeId: session.account,
+        folderPath: folder.path,
         subject: email.subject,
         // Outgoing mail reports who it went TO; "from" is always the mailbox itself.
         senderName: outgoing ? email.to.names : email.from.senderName,
         senderEmail: outgoing ? email.to.addresses : email.from.senderEmail,
         receivedTime: email.receivedTime,
-        bodyPreview: email.body.slice(0, request.previewChars),
         attachmentNames: [...email.attachmentNames],
-        attachmentCount: email.attachmentNames.length,
-        folderPath: folder.path,
+        body: email.body.slice(0, request.previewChars),
     }));
 }
 
@@ -226,7 +225,7 @@ export async function readInboxEmails(access: GmailAccess, request: ReadInboxReq
  * as an attachment. It would leave mail out without saying so, so it's asked only
  * for the date, and every other test is made here.
  */
-export async function searchInboxByFilter(access: GmailAccess, request: SearchRequest): Promise<InboxSearchMatch[]> {
+export async function searchInboxByFilter(access: GmailAccess, request: SearchRequest): Promise<RawEmail[]> {
     const session = await openSession(access, request.account, 'scan');
     const cutoff = Date.now() - request.daysBack * DAY_MS;
 
@@ -240,32 +239,32 @@ export async function searchInboxByFilter(access: GmailAccess, request: SearchRe
     walk(inboxOf(await readFolders(session)));
 
     // An email with two labels is in two folders: the first one walked has it.
-    const folderOf = new Map<string, GmailFolder>();
+    const walkedIn = new Map<string, GmailFolder>();
     const listed = await session.map(folders, folder => listIds(session, folder, cutoff));
     listed.forEach((ids, i) => ids.forEach(id => {
-        if (!folderOf.has(id)) folderOf.set(id, folders[i]);
+        if (!walkedIn.has(id)) walkedIn.set(id, folders[i]);
     }));
 
     const matchesSubject = subjectTest(request);
-    let ids = [...folderOf.keys()];
+    let ids = [...walkedIn.keys()];
     if (matchesSubject) {
         const read = await fetchAll(session, ids, id => readSubject(session, id));
         ids = read.filter(({ message: subject }) => matchesSubject(subject)).map(({ item }) => item);
     }
 
-    const matches: InboxSearchMatch[] = [];
+    const matches: RawEmail[] = [];
     for (const { item: id, message: email } of await fetchAll(session, ids, id => readWhole(session, id))) {
         if (email.receivedAt < cutoff) continue;
         if (request.requireAttachment && email.attachmentNames.length === 0) continue;
         matches.push({
             entryId: id,
             storeId: session.account,
+            folderPath: walkedIn.get(id)!.path,
             subject: email.subject,
             ...email.from,
             receivedTime: email.receivedTime,
-            body: request.includeBody ? email.body : '',
             attachmentNames: [...email.attachmentNames],
-            folderPath: folderOf.get(id)!.path,
+            body: request.includeBody ? email.body : '',
         });
     }
     return matches;
@@ -286,15 +285,18 @@ function subjectTest(request: SearchRequest): ((subject: string) => boolean) | n
         && !(excludeReplies && REPLY_PREFIX.test(subject));
 }
 
-/** One email's full plain-text body, by id. */
+/** One email read whole, by id. */
 export async function readEmailBody(access: GmailAccess, email: EmailLocator): Promise<RawEmail> {
-    const { message } = await fetchEmail(access, email, 'quick');
+    const { session, message } = await fetchEmail(access, email, 'quick');
     return {
         entryId: message.id,
+        storeId: session.account,
+        // Mail in no folder is only in All Mail, which is none of Outlook's.
+        folderPath: folderOf(await readFolders(session), message.labelIds ?? [])?.path ?? '',
         subject: header(message.payload, 'subject'),
         ...senderOf(message),
         receivedTime: stamp(message),
-        body: bodyText(message),
         attachmentNames: attachmentNames(message),
+        body: bodyText(message),
     };
 }

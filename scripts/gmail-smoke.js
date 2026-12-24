@@ -143,7 +143,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
     /** The email with this subject, once it is in the Inbox. */
     async function arrived(subject) {
         const email = await eventually(async () =>
-            (await bridge.readInboxEmails(mailbox, {
+            (await bridge.listEmails(mailbox, {
                 daysBack: 1,
                 limit: 25
             })).find(e => e.subject === subject), ARRIVAL_MS);
@@ -154,7 +154,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
     const draftOf = (id, format) => gmail(`drafts/${encodeURIComponent(id)}?format=${format}`).then(draft => draft.message);
     /** Whether Drafts comes to have this draft in it, or with `gone`, to have it no more. */
     const inDrafts = (id, {gone = false} = {}) => eventually(async () =>
-        (await bridge.listOutlookDrafts(mailbox)).drafts.some(d => d.entryId === id) !== gone, SETTLE_MS);
+        (await bridge.listDrafts(mailbox)).drafts.some(d => d.entryId === id) !== gone, SETTLE_MS);
     const threadOf = async email => (await gmail(`messages/${email.entryId}?format=minimal`)).threadId;
 
     console.log('\nSending and replying');
@@ -162,13 +162,12 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
     const file = path.join(dir, '报价, Q4 (1).csv');
     fs.writeFileSync(file, Array.from({length: 12_000}, (_, i) => `${i},询价,${i * 7}`).join('\r\n'));
     const email = await check('an email is sent, and comes in', async () => {
-        const {draftEntryId} = await bridge.sendOutlookEmail({
-            emailAccount: mailbox,
+        const {draftEntryId} = await bridge.sendEmail(mailbox, {
             to: mailbox,
             subject: first,
             htmlBody: '<p>Rate: <b>$900</b> &amp; fuel</p><p>王芳</p>',
             attachments: [file],
-            sendImmediately: true,
+            as: 'send',
         });
         assert.equal(draftEntryId, '');
         const received = await arrived(first);
@@ -179,17 +178,14 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         const {body, attachmentNames} = await bridge.readEmailBody(email);
         assert.ok(body.includes('Rate: $900 & fuel\n\n王芳'), `Its text came in as ${JSON.stringify(body)}`);
         assert.deepEqual(attachmentNames, [path.basename(file)]);
-        const saved = await bridge.saveEmailAttachment(email, path.basename(file), {destDir: path.join(dir, 'saved')});
+        const [saved] = await bridge.saveEmailAttachments(email, [path.basename(file)], {destDir: path.join(dir, 'saved')});
         assert.ok(fs.readFileSync(saved.path).equals(fs.readFileSync(file)), 'Its attachment came in changed.');
     });
 
     const reply = email && await check('a reply is drafted in the thread of the email it answers', async () => {
-        const drafted = await bridge.replyOutlookEmail({
-            emailAccount: mailbox,
-            entryId: email.entryId,
-            storeId: email.storeId,
+        const drafted = await bridge.replyToEmail(mailbox, email, {
             htmlBody: '<p>Received, thank you.</p>',
-            openDraftWindow: false,
+            as: 'draft',
         });
         assert.deepEqual([drafted.to.toLowerCase(), drafted.subject], [mailbox.toLowerCase(), `RE: ${first}`]);
         assert.ok(await inDrafts(drafted.draftEntryId), 'It is not in Drafts under the id it was given.');
@@ -221,12 +217,9 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         });
         await gmail('messages', {method: 'POST', body: {raw: raw.toString('base64url'), labelIds: ['INBOX']}});
         const original = await arrived(subject);
-        const {to, draftEntryId} = await bridge.replyOutlookEmail({
-            emailAccount: mailbox,
-            entryId: original.entryId,
-            storeId: original.storeId,
+        const {to, draftEntryId} = await bridge.replyToEmail(mailbox, original, {
             htmlBody: '<p>Noted.</p>',
-            openDraftWindow: false,
+            as: 'draft',
         });
         assert.equal(to, 'smoke@mail.invalid');
         const parts = partsOf((await draftOf(draftEntryId, 'full')).payload);
@@ -234,7 +227,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         assert.ok(html.includes('Noted.') && html.includes('cid:dot@smoke'), 'The original is not quoted below the reply.');
         assert.ok(parts.some(p => p.mimeType === 'image/png' && headerOf(p, 'Content-ID') === '<dot@smoke>'),
             'The picture is not in the draft.');
-        assert.deepEqual(await bridge.deleteOutlookDrafts(mailbox, [draftEntryId]), {deleted: 1, failed: []});
+        assert.deepEqual(await bridge.deleteDrafts(mailbox, [draftEntryId]), {deleted: 1, failed: []});
         assert.ok(await inDrafts(draftEntryId, {gone: true}), 'It is still in Drafts.');
     });
 
@@ -243,7 +236,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         /** File the email, and say which labels Gmail then has on it, by name. */
         const moveTo = async folder => {
             const {moved, failed: refused, folderCreated, folderPath} =
-                await bridge.moveOutlookEmails(mailbox, [email.entryId], folder, {createIfMissing: true});
+                await bridge.moveEmails(mailbox, [email.entryId], folder, {createIfMissing: true});
             assert.deepEqual([moved, refused], [1, []]);
             const names = new Map((await gmail('labels')).labels.map(({id, name}) => [id, name]));
             const {labelIds = []} = await gmail(`messages/${email.entryId}?format=minimal`);
@@ -254,7 +247,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
             const {labels, folderCreated, folderPath} = await moveTo(`\\\\${mailbox}\\${FOLDER}`);
             assert.deepEqual([labels, folderCreated], [[FOLDER], true]);
             const there = await eventually(async () =>
-                (await bridge.readInboxEmails(mailbox, {
+                (await bridge.listEmails(mailbox, {
                     folder: folderPath,
                     daysBack: 1
                 })).find(e => e.entryId === email.entryId), SETTLE_MS);
@@ -269,20 +262,19 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
 
     console.log('\nIn the browser');
     const review = titled('To review');
-    await checkByEye('a draft to review opens in Gmail', () => bridge.sendOutlookEmail({
-        emailAccount: mailbox,
+    await checkByEye('a draft to review opens in Gmail', () => bridge.sendEmail(mailbox, {
         to: mailbox,
         subject: review,
         htmlBody: '<p>There is no need to send this.</p>',
     }), `Is the draft "${review}" open in Gmail, ready to edit?`);
-    if (email) await checkByEye('an email opens in Gmail', () => bridge.openOutlookEmail(email), `Is the email "${first}" open in Gmail?`);
+    if (email) await checkByEye('an email opens in Gmail', () => bridge.openEmail(email), `Is the email "${first}" open in Gmail?`);
 
     if (email) {
         console.log('\nDeleting');
         await check('received mail goes to Trash, and only when that is allowed', async () => {
-            const outcome = async options => (await bridge.deleteOutlookEmails(mailbox, [email.entryId], options)).items[0].status;
-            assert.equal(await outcome(), 'refused');
-            assert.equal(await outcome({allowProtected: true}), 'deleted');
+            const refused = await bridge.deleteEmails(mailbox, [email.entryId]);
+            assert.deepEqual([refused.deleted, refused.failed.length], [0, 1]);
+            assert.equal((await bridge.deleteEmails(mailbox, [email.entryId], {allowProtected: true})).deleted, 1);
             assert.ok((await gmail(`messages/${email.entryId}?format=minimal`)).labelIds.includes('TRASH'), 'It is not in Trash.');
         });
     }
@@ -290,16 +282,16 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
 
 /** Put what this run made in Trash, and take its labels off. */
 async function clearUp({mailbox, bridge, gmail}) {
-    const {drafts} = await bridge.listOutlookDrafts(mailbox, {limit: 1_000, previewChars: 0});
+    const {drafts} = await bridge.listDrafts(mailbox, {limit: 1_000, previewChars: 0});
     const ownDrafts = drafts.filter(d => d.subject.includes(RUN)).map(d => d.entryId);
-    const binned = await bridge.deleteOutlookDrafts(mailbox, ownDrafts);
+    const binned = await bridge.deleteDrafts(mailbox, ownDrafts);
     // Found by the run's name, as one that came in late was never seen above.
     const {messages = []} = await gmail(`messages?q=${RUN}&maxResults=100`);
-    const deleted = await bridge.deleteOutlookEmails(mailbox, messages.map(m => m.id), {allowProtected: true});
+    const deleted = await bridge.deleteEmails(mailbox, messages.map(m => m.id), {allowProtected: true});
     const own = (await gmail('labels')).labels.filter(l => l.type !== 'system' && l.name.includes(FOLDER));
     // The deepest first: a label may not go while others sit in it.
     for (const {id} of own.sort((a, b) => b.name.length - a.name.length)) await gmail(`labels/${id}`, {method: 'DELETE'});
-    const left = binned.failed.length + deleted.failed;
+    const left = binned.failed.length + deleted.failed.length;
     if (left > 0) throw new Error(`${left} of its emails would not go to Trash.`);
     const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
     console.log(`\nCleared up: ${count(binned.deleted + deleted.deleted, 'email')} in Trash, drafts included, and ${count(own.length, 'label')} removed.`);

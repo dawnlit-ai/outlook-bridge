@@ -1,7 +1,7 @@
 // Changing what is in a Gmail mailbox's folders: filing mail, deleting it, the
 // template emails kept in one, and the bounce-backs.
-import { InvalidRequestError, NotFoundError } from '../errors';
-import { deleteMailResult, FolderId, MAILBOX_ROOT, PROTECTED_MAIL_REASON } from '../mail';
+import { hasCode, OutlookError } from '../errors';
+import { FolderId, MAILBOX_ROOT, protectedMailMessage } from '../mail';
 import { bounceReason, DSN_HEADER_MARKERS, failedRecipients } from '../shared/bounceRules';
 import { parseRecipient, recipientList } from '../shared/args';
 import {
@@ -12,24 +12,22 @@ import {
 } from '../shared/templateLimits';
 import { findTemplateMarkers } from '../templateBody';
 import type {
-    CleanUndeliverableRequest,
-    CollectBouncesRequest,
     DeleteEmailsRequest,
+    ListBouncesRequest,
     MoveRequest,
     ReadTemplatesRequest,
     SaveTemplateRequest,
     SentGroupsRequest,
+    SentRecipientGroup,
 } from '../backend';
 import type {
-    CleanUndeliverableResult,
-    DeleteMailOutcome,
-    DeleteMailResult,
+    Bounce,
+    DeletedEmail,
+    DeleteEmailsResult,
     ItemFailure,
     MoveEmailsResult,
     SaveTemplateResult,
-    SentRecipientGroup,
     TemplateFolderResult,
-    UndeliverableEmail,
 } from '../types';
 import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage } from './compose';
@@ -51,7 +49,7 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 
 /** An email's labels and the headers named, without its text. */
 function getHeaders(session: GmailSession, id: string, headers: readonly string[]): Promise<GmailMessage> {
-    if (!MESSAGE_ID.test(id)) throw new InvalidRequestError(`'${id}' is not a Gmail message id.`);
+    if (!MESSAGE_ID.test(id)) throw new OutlookError('INVALID_REQUEST', `'${id}' is not a Gmail message id.`);
     return session.get<GmailMessage>(`messages/${id}`, {
         format: 'metadata',
         metadataHeaders: headers
@@ -106,7 +104,7 @@ async function makeFolder(session: GmailSession, parent: GmailFolder, segments: 
  * was in. Its other labels stay, as an email in two of Outlook's folders stays in
  * the other, and so does its id.
  */
-export async function moveOutlookEmails(access: GmailAccess, request: MoveRequest): Promise<MoveEmailsResult> {
+export async function moveEmails(access: GmailAccess, request: MoveRequest): Promise<MoveEmailsResult> {
     const session = await openSession(access, request.account, 'scan');
     const top = await readFolders(session);
     let folder: GmailFolder;
@@ -114,13 +112,13 @@ export async function moveOutlookEmails(access: GmailAccess, request: MoveReques
     try {
         folder = findFolder(top, request.folder, request.folderLabel);
     } catch (error) {
-        if (!request.createIfMissing || !(error instanceof NotFoundError) || request.folder.segments.length === 0) throw error;
+        if (!request.createIfMissing || !hasCode(error, 'NOT_FOUND') || request.folder.segments.length === 0) throw error;
         const root = request.folder.rootId === MAILBOX_ROOT ? top : top.children.find(f => f.rootId === request.folder.rootId);
         if (!root || (root !== top && root.rootId !== FolderId.Inbox)) throw error;
         ({ folder, created } = await makeFolder(session, root, request.folder.segments));
     }
     if (folder.rootId === FolderId.SentMail || folder.rootId === FolderId.Drafts) {
-        throw new InvalidRequestError(`Gmail doesn't let mail be filed into ${folder.name}.`);
+        throw new OutlookError('INVALID_REQUEST', `Gmail doesn't let mail be filed into ${folder.name}.`);
     }
     const labelId = await labelFor(session, folder);
 
@@ -154,33 +152,28 @@ export async function moveOutlookEmails(access: GmailAccess, request: MoveReques
 // ── Deleting ─────────────────────────────────────────────────────────────
 
 /** Into Trash, refusing received and sent mail unless allowed, whatever other label it carries. */
-export async function deleteOutlookEmails(access: GmailAccess, request: DeleteEmailsRequest): Promise<DeleteMailResult> {
+export async function deleteEmails(access: GmailAccess, request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const session = await openSession(access, request.account, 'scan');
     const top = await readFolders(session);
-    const items = await session.map(request.entryIds, async (entryId): Promise<DeleteMailOutcome> => {
+    const failed: ItemFailure[] = [];
+    const found = await session.map(request.entryIds, async (entryId): Promise<DeletedEmail | null> => {
         let subject = '';
-        let folderPath = '';
         try {
             const { payload, labelIds = [] } = await getHeaders(session, entryId, ['Subject']);
             subject = header(payload, 'subject');
-            folderPath = folderOf(top, labelIds)?.path ?? '';
+            const folderPath = folderOf(top, labelIds)?.path ?? '';
             const kept = !labelIds.includes('TRASH') && (labelIds.includes('SENT') || isUnder(inboxOf(top), labelIds));
-            if (kept && !request.allowProtected) return {
-                entryId,
-                subject,
-                folderPath,
-                status: 'refused',
-                reason: PROTECTED_MAIL_REASON
-            };
-            if (request.dryRun) return { entryId, subject, folderPath, status: 'would-delete', reason: '' };
-            await trash(session, entryId);
-            return { entryId, subject, folderPath, status: 'deleted', reason: '' };
+            if (kept && !request.allowProtected) throw new OutlookError('INVALID_REQUEST', protectedMailMessage(folderPath));
+            if (!request.dryRun) await trash(session, entryId);
+            return { entryId, subject, folderPath };
         } catch (error) {
             if (isCutOff(error)) throw error;
-            return { entryId, subject, folderPath, status: 'failed', reason: messageOf(error) };
+            failed.push({ entryId, subject, error: messageOf(error) });
+            return null;
         }
     });
-    return deleteMailResult(request.dryRun, items);
+    const emails = found.filter(email => email !== null);
+    return { deleted: request.dryRun ? 0 : emails.length, emails, failed };
 }
 
 // ── Templates ────────────────────────────────────────────────────────────
@@ -258,16 +251,16 @@ async function signatures(access: GmailAccess): Promise<Map<string, string>> {
     return all;
 }
 
-export const listOutlookSignatures = async (access: GmailAccess): Promise<string[]> => [...(await signatures(access)).keys()];
+export const listSignatures = async (access: GmailAccess): Promise<string[]> => [...(await signatures(access)).keys()];
 
-export async function readOutlookSignatureHtml(access: GmailAccess, name: string): Promise<string> {
+export async function readSignatureHtml(access: GmailAccess, name: string): Promise<string> {
     const wanted = name.trim().toLowerCase();
     return [...await signatures(access)].find(([address]) => address.toLowerCase() === wanted)?.[1] ?? '';
 }
 
 // ── Bounces ──────────────────────────────────────────────────────────────
 
-async function findBounces(session: GmailSession, folder: GmailFolder, daysBack: number): Promise<UndeliverableEmail[]> {
+async function findBounces(session: GmailSession, folder: GmailFolder, daysBack: number): Promise<Bounce[]> {
     const ids = await listIds(session, folder, Date.now() - daysBack * DAY_MS);
     const matched = (await fetchAll(session, ids, id => getHeaders(session, id, ['Subject', 'From', 'Content-Type'])))
         .map(({ message }) => {
@@ -292,40 +285,16 @@ async function findBounces(session: GmailSession, folder: GmailFolder, daysBack:
     }));
 }
 
-export async function cleanUndeliverableEmails(access: GmailAccess, request: CleanUndeliverableRequest): Promise<CleanUndeliverableResult> {
-    const session = await openSession(access, request.account, 'scan');
-    const matched = await findBounces(session, inboxOf(await readFolders(session)), request.daysBack);
-    const failed: ItemFailure[] = [];
-    if (!request.dryRun) {
-        await session.map(matched, async ({ entryId, subject }) => {
-            try {
-                await trash(session, entryId);
-            } catch (error) {
-                if (isCutOff(error)) throw error;
-                failed.push({ entryId, subject, error: messageOf(error) });
-            }
-        });
-    }
-    return {
-        account: request.account,
-        scannedDays: request.daysBack,
-        dryRun: request.dryRun,
-        matchedCount: matched.length,
-        deletedCount: request.dryRun ? 0 : matched.length - failed.length,
-        matched,
-        failed,
-    };
-}
-
-export async function collectBouncedRecipients(access: GmailAccess, request: CollectBouncesRequest): Promise<string[]> {
+/** The bounce-backs in the Inbox and, when asked, Trash. */
+export async function listBounces(access: GmailAccess, request: ListBouncesRequest): Promise<Bounce[]> {
     const session = await openSession(access, request.account, 'scan');
     const top = await readFolders(session);
     const roots = request.includeDeletedItems ? [FolderId.Inbox, FolderId.DeletedItems] : [FolderId.Inbox];
-    const found = new Set<string>();
+    const bounces: Bounce[] = [];
     for (const folder of top.children.filter(f => roots.some(id => id === f.rootId))) {
-        for (const bounce of await findBounces(session, folder, request.daysBack)) bounce.failedRecipients.forEach(a => found.add(a));
+        bounces.push(...await findBounces(session, folder, request.daysBack));
     }
-    return [...found];
+    return bounces;
 }
 
 export async function readSentRecipientGroups(access: GmailAccess, request: SentGroupsRequest): Promise<SentRecipientGroup[]> {

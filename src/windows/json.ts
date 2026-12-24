@@ -42,17 +42,15 @@ export function base64Text(value: unknown): string {
 }
 
 /**
- * The PowerShell that appends one item's failure to `$failed`, inside the
- * `catch` of a per-item loop: the row `itemFailures` reads back, written once
- * so no script can name its fields differently. `idVariable` holds the item's
- * id. `$subject` must be reset before each item's `try`, or a failure reports
- * the previous item's subject.
+ * The PowerShell that appends the failure of the item `$id` to `$failed`, inside
+ * the `catch` of a per-item loop: the row `itemFailures` reads back, written once
+ * so no script can name its fields differently. `$subject` must be reset before
+ * each item's `try`, or a failure reports the previous item's subject.
  */
-export function itemFailurePs(idVariable: '$id' | '$entryId'): string {
-    return `$failed += [PSCustomObject]@{ entryId = ${idVariable}; subject = $subject; error = $_.Exception.Message }`;
-}
+export const ITEM_FAILURE_PS =
+    '$failed += [PSCustomObject]@{ entryId = $id; subject = $subject; error = $_.Exception.Message }';
 
-/** A list of per-item failures, as `itemFailurePs` writes them. */
+/** A list of per-item failures, as `ITEM_FAILURE_PS` writes them. */
 export function itemFailures(value: unknown): ItemFailure[] {
     return toArray(value).map(row => {
         const e = record(row);

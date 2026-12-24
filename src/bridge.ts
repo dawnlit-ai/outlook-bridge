@@ -1,17 +1,19 @@
-// The public operations, implemented once for both platforms.
+// The public operations, implemented once for every kind of mailbox, and the
+// bridges that carry them.
 //
 // Each operation checks its arguments, applies its defaults, does whatever work
 // is the same everywhere — composing a reply from a template, splitting a body
 // from its quoted thread, choosing where attachments go — and hands a finished
-// request to this machine's backend. Keeping that here means a default, a
-// range or a validation rule can't come to differ between Windows and macOS.
+// request to a backend. Keeping that here means a default, a range or a
+// validation rule can't come to differ between Windows, macOS and Gmail.
 import fs from 'fs';
 import path from 'path';
 import { windowsBackend } from './windows';
 import { macBackend } from './mac';
-import { type GmailAccess, gmailBackend, worksOnGmail } from './gmail';
-import type { Backend, Disposition } from './backend';
+import { type GmailAccess, gmailBackend } from './gmail';
+import type { Backend, RawEmail } from './backend';
 import {
+    choice,
     count,
     emailLocator,
     entryIdList,
@@ -28,34 +30,32 @@ import {
     stringRecord,
     textList,
 } from './shared/args';
-import { composeEmailHtml, composeReplyHtml, placeSignature, resolveSignatureHtml } from './shared/replyBody';
+import {
+    composeEmailHtml,
+    composeReplyHtml,
+    placeSignature,
+    type ReplyContent,
+    resolveSignatureHtml,
+} from './shared/replyBody';
 import { accountSearchOrder, bestMatch, daysBackFor, requireDescribed, subjectPrefilter } from './shared/locate';
 import { buildBounceReport } from './shared/bounceReport';
-import { deleteMailResult, folderOption, splitQuotedOriginal } from './mail';
-import {
-    AbortedError,
-    InvalidRequestError,
-    NotFoundError,
-    NotImplementedError,
-    UnsupportedPlatformError
-} from './errors';
+import { folderOption, splitQuotedOriginal } from './mail';
+import { hasCode, OutlookError, unsupportedPlatform } from './errors';
 import {
     attachmentDestination,
     type BridgeOptions,
-    getGlobalConfig,
+    DEFAULT_CONFIG,
     mergeOptions,
     type ResolvedConfig,
     withConfig,
 } from './runtime';
-import type { BridgeCapability, CapabilityMap, OutlookBridge, SavedAttachment } from './types';
+import type { ComposeAs, ComposeParams, Email, OutlookBridge } from './types';
 
 /** Every default, stated once. */
 const DEFAULTS = {
     daysBack: 60,
-    inboxLimit: 50,
+    emailsLimit: 50,
     previewChars: 600,
-    bodyMaxChars: 8000,
-    quotedMaxChars: 4000,
     folderDepth: 2,
     draftsLimit: 100,
     draftsPreviewChars: 300,
@@ -68,60 +68,12 @@ const DEFAULTS = {
 /** The widest window any scan accepts, in days. */
 const MAX_DAYS = 3650;
 
-/**
- * Every operation name. `satisfies` makes this list fail to compile the moment
- * it and the OutlookBridge interface disagree, in either direction.
- */
-const OPERATION_NAMES = {
-    getOutlookAccounts: true,
-    sendOutlookEmail: true,
-    replyOutlookEmail: true,
-    readInboxEmails: true,
-    searchInboxByFilter: true,
-    readSelectedEmail: true,
-    readEmailBody: true,
-    openOutlookEmail: true,
-    locateEmail: true,
-    listInboxFolders: true,
-    moveOutlookEmails: true,
-    listOutlookDrafts: true,
-    sendDrafts: true,
-    sendAllDrafts: true,
-    deleteOutlookDrafts: true,
-    deleteOutlookEmails: true,
-    purgeDeletedItems: true,
-    saveEmailAttachment: true,
-    saveEmailAttachments: true,
-    cleanUndeliverableEmails: true,
-    collectBouncedRecipients: true,
-    readSentRecipientGroups: true,
-    readBounceReport: true,
-    listOutlookSignatures: true,
-    readOutlookSignatureHtml: true,
-    readTemplateEmails: true,
-    saveTemplateEmail: true,
-    editEmailTemplate: true,
-} satisfies Record<BridgeCapability, true>;
+/** What can become of a composed email; the first is the default, as it sends nothing. */
+const COMPOSE_AS: readonly [ComposeAs, ...ComposeAs[]] = ['window', 'draft', 'send'];
 
-export const OPERATIONS = Object.freeze(Object.keys(OPERATION_NAMES) as BridgeCapability[]);
-
-/** This machine's backend, or null where Outlook can't be automated. */
-function platformBackend(): Backend | null {
-    switch (process.platform) {
-        case 'win32':
-            return windowsBackend;
-        case 'darwin':
-            return macBackend;
-        default:
-            return null;
-    }
-}
-
-const PLATFORM_BACKEND = platformBackend();
-
-function dispositionOf(sendImmediately: unknown, openDraftWindow: unknown): Disposition {
-    if (flag(sendImmediately, 'sendImmediately', false)) return 'send';
-    return flag(openDraftWindow, 'openDraftWindow', true) ? 'display' : 'save';
+/** An email for the caller: the sender's own text apart from the thread it quotes. */
+function toEmail(raw: RawEmail): Email {
+    return { ...raw, ...splitQuotedOriginal(raw.body) };
 }
 
 /** Attachment paths as absolute paths to files that exist — Outlook resolves a relative path against its own directory, not the caller's. */
@@ -134,9 +86,22 @@ function attachmentFiles(value: unknown): string[] {
         } catch {
             // Reported below.
         }
-        if (!isFile) throw new NotFoundError('file', `Attachment file '${absolute}' does not exist.`);
+        if (!isFile) throw new OutlookError('NOT_FOUND', `Attachment file '${absolute}' does not exist.`, { kind: 'file' });
         return absolute;
     });
+}
+
+/** What a new email and a reply are both written from, checked. */
+function composeContent(account: string, params: Partial<ComposeParams>): ReplyContent {
+    return {
+        account,
+        htmlBody: optionalContent(params.htmlBody, 'htmlBody'),
+        templateSubject: optionalText(params.templateSubject, 'templateSubject'),
+        templateFolder: optionalText(params.templateFolder, 'templateFolder') ?? DEFAULTS.templateFolder,
+        templateSection: optionalText(params.templateSection, 'templateSection'),
+        templatePlaceholders: stringRecord(params.templatePlaceholders, 'templatePlaceholders'),
+        signatureName: optionalText(params.signatureName, 'signatureName'),
+    };
 }
 
 /**
@@ -146,120 +111,34 @@ function attachmentFiles(value: unknown): string[] {
  */
 export function createOperations(backendOrNull: Backend | null): OutlookBridge {
     const backend = (): Backend => {
-        if (!backendOrNull) throw new UnsupportedPlatformError(process.platform);
+        if (!backendOrNull) throw unsupportedPlatform();
         return backendOrNull;
     };
 
-    async function saveEmailAttachments(
-        email: Parameters<OutlookBridge['saveEmailAttachments']>[0],
-        fileNames: readonly string[],
-        options?: Parameters<OutlookBridge['saveEmailAttachments']>[2],
-    ): Promise<SavedAttachment[]> {
-        const platform = backend();
-        const target = emailLocator(email);
-        const names = nameList(fileNames, 'fileNames');
-        const destDir = optionalText(optionsObject(options).destDir, 'destDir');
-        if (names.length === 0) return [];
-        const destination = attachmentDestination(destDir === undefined ? undefined : path.resolve(destDir));
-        try {
-            return await platform.saveEmailAttachments({ email: target, fileNames: names, destDir: destination.dir });
-        } catch (error) {
-            destination.discardIfUnused();
-            throw error;
-        }
-    }
-
     return {
-        async getOutlookAccounts() {
-            return backend().getOutlookAccounts();
+        async getAccounts() {
+            return backend().getAccounts();
         },
 
-        async sendOutlookEmail(params) {
-            const platform = backend();
-            const p = requireObject(params, 'params');
-            const account = requiredText(p.emailAccount, 'emailAccount');
-            const signatureName = optionalText(p.signatureName, 'signatureName');
-            const templateSubject = optionalText(p.templateSubject, 'templateSubject');
-            const templateSection = optionalText(p.templateSection, 'templateSection');
-            const templatePlaceholders = stringRecord(p.templatePlaceholders, 'templatePlaceholders');
-            const htmlBody = templateSubject
-                ? optionalContent(p.htmlBody, 'htmlBody')
-                : requiredContent(p.htmlBody, 'htmlBody');
-            const request = {
-                account,
-                to: recipientList(p.to, 'to'),
-                cc: recipientList(p.cc, 'cc'),
-                bcc: recipientList(p.bcc, 'bcc'),
-                subject: requiredContent(p.subject, 'subject'),
-                htmlBody: htmlBody ?? '',
-                attachments: attachmentFiles(p.attachments),
-                disposition: dispositionOf(p.sendImmediately, p.openDraftWindow),
-                allowOtherSender: flag(p.allowOtherSender, 'allowOtherSender', false),
-            };
-            if (request.disposition === 'send' && request.to.length + request.cc.length + request.bcc.length === 0) {
-                throw new InvalidRequestError('An email sent immediately needs at least one recipient.');
-            }
-            // Composed as a reply's body is, from a template or with something
-            // to fill, but kept whole. A body with neither is left as written:
-            // a {{…}} in it is the caller's text, not a placeholder.
-            const hasPlaceholders = !!templatePlaceholders && Object.keys(templatePlaceholders).length > 0;
-            if (templateSubject || templateSection || hasPlaceholders) {
-                request.htmlBody = await composeEmailHtml({
-                    account,
-                    htmlBody,
-                    templateSubject,
-                    templateFolder: optionalText(p.templateFolder, 'templateFolder') ?? DEFAULTS.templateFolder,
-                    templateSection,
-                    templatePlaceholders,
-                    signatureName,
-                }, platform);
-            } else if (signatureName) {
-                request.htmlBody = placeSignature(request.htmlBody, await resolveSignatureHtml(platform, signatureName));
-            }
-            return platform.sendOutlookEmail(request);
-        },
-
-        async replyOutlookEmail(params) {
-            const platform = backend();
-            const p = requireObject(params, 'params');
-            const account = requiredText(p.emailAccount, 'emailAccount');
-            const email = emailLocator({ entryId: p.entryId as string, storeId: p.storeId }, 'params');
-            const html = await composeReplyHtml({
-                account,
-                htmlBody: optionalContent(p.htmlBody, 'htmlBody'),
-                templateSubject: optionalText(p.templateSubject, 'templateSubject'),
-                templateFolder: optionalText(p.templateFolder, 'templateFolder') ?? DEFAULTS.templateFolder,
-                templateSection: optionalText(p.templateSection, 'templateSection'),
-                templatePlaceholders: stringRecord(p.templatePlaceholders, 'templatePlaceholders'),
-                signatureName: optionalText(p.signatureName, 'signatureName'),
-            }, platform);
-            return platform.replyOutlookEmail({
-                account,
-                email,
-                html,
-                replyAll: flag(p.replyAll, 'replyAll', false),
-                disposition: dispositionOf(p.sendImmediately, p.openDraftWindow),
-            });
-        },
-
-        async readInboxEmails(emailAccount, options) {
+        async listEmails(emailAccount, options) {
             const platform = backend();
             const o = optionsObject(options);
             const { ref, label } = folderOption(optionalText(o.folder, 'folder'));
-            return platform.readInboxEmails({
+            const emails = await platform.listEmails({
                 account: requiredText(emailAccount, 'emailAccount'),
                 folder: ref,
                 folderLabel: label,
                 daysBack: count(o.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
-                limit: count(o.limit, 'limit', DEFAULTS.inboxLimit, 1, 100_000),
+                limit: count(o.limit, 'limit', DEFAULTS.emailsLimit, 1, 100_000),
                 previewChars: count(o.previewChars, 'previewChars', DEFAULTS.previewChars, 0, 1_000_000),
             });
+            return emails.map(toEmail);
         },
 
         async searchInboxByFilter(emailAccount, filter) {
             const platform = backend();
             const f = optionsObject(filter, 'filter');
-            return platform.searchInboxByFilter({
+            const matches = await platform.searchInboxByFilter({
                 account: requiredText(emailAccount, 'emailAccount'),
                 daysBack: count(f.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
                 subjectLike: optionalText(f.subjectLike, 'subjectLike'),
@@ -270,43 +149,22 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 excludeFolders: textList(f.excludeFolders, 'excludeFolders'),
                 includeBody: flag(f.includeBody, 'includeBody', true),
             });
+            // A backend answers folder by folder; the stamps sort as text.
+            return matches.map(toEmail).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
+        },
+
+        async readEmailBody(email) {
+            const platform = backend();
+            return toEmail(await platform.readEmailBody(emailLocator(email)));
         },
 
         async readSelectedEmail() {
-            return backend().readSelectedEmail();
+            return toEmail(await backend().readSelectedEmail());
         },
 
-        async readEmailBody(email, options) {
+        async openEmail(email) {
             const platform = backend();
-            const target = emailLocator(email);
-            const o = optionsObject(options);
-            const maxChars = count(o.maxChars, 'maxChars', DEFAULTS.bodyMaxChars, 1, 100_000_000);
-            const maxQuotedChars = count(o.maxQuotedChars, 'maxQuotedChars', DEFAULTS.quotedMaxChars, 0, 100_000_000);
-            const includeQuoted = flag(o.includeQuoted, 'includeQuoted', false);
-            const raw = await platform.readEmailBody(target);
-            // The quoted thread is context, never the sender's own answer, so it is
-            // capped by the tighter of the two limits.
-            const { body, quoted, separator } = splitQuotedOriginal(raw.body);
-            return {
-                entryId: raw.entryId,
-                subject: raw.subject,
-                senderName: raw.senderName,
-                senderEmail: raw.senderEmail,
-                receivedTime: raw.receivedTime,
-                body: body.slice(0, maxChars),
-                truncated: body.length > maxChars,
-                bodyLength: body.length,
-                quoteSeparator: separator,
-                quotedLength: quoted.length,
-                quotedOriginal: includeQuoted ? quoted.slice(0, Math.min(maxChars, maxQuotedChars)) : '',
-                attachmentNames: [...raw.attachmentNames],
-                attachmentCount: raw.attachmentNames.length,
-            };
-        },
-
-        async openOutlookEmail(email) {
-            const platform = backend();
-            await platform.openOutlookEmail(emailLocator(email));
+            await platform.openEmail(emailLocator(email));
         },
 
         async locateEmail(description, options) {
@@ -334,7 +192,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             };
             const accounts = emailAccount
                 ? [emailAccount]
-                : accountSearchOrder(await platform.getOutlookAccounts(), folderPath);
+                : accountSearchOrder(await platform.getAccounts(), folderPath);
 
             let searched = 0;
             let firstFailure: unknown;
@@ -343,7 +201,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 try {
                     matches = await platform.searchInboxByFilter({ account, ...search });
                 } catch (error) {
-                    if (error instanceof AbortedError) throw error;
+                    if (hasCode(error, 'ABORTED')) throw error;
                     // One mailbox that can't be read shouldn't decide the answer
                     // for the rest; only every one failing is an error.
                     firstFailure ??= error;
@@ -351,27 +209,70 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 }
                 searched++;
                 const found = bestMatch(wanted, matches);
-                if (found) return found;
+                if (found) return toEmail(found);
             }
             if (searched === 0 && firstFailure !== undefined) throw firstFailure;
             return null;
         },
 
+        async sendEmail(emailAccount, params) {
+            const platform = backend();
+            const account = requiredText(emailAccount, 'emailAccount');
+            const p = requireObject(params, 'params');
+            const content = composeContent(account, p);
+            const { templateSubject, templateSection, templatePlaceholders, signatureName } = content;
+            const request = {
+                account,
+                to: recipientList(p.to, 'to'),
+                cc: recipientList(p.cc, 'cc'),
+                bcc: recipientList(p.bcc, 'bcc'),
+                subject: requiredContent(p.subject, 'subject'),
+                // Only a template can stand in for a body.
+                htmlBody: templateSubject ? content.htmlBody ?? '' : requiredContent(p.htmlBody, 'htmlBody'),
+                attachments: attachmentFiles(p.attachments),
+                as: choice(p.as, 'as', COMPOSE_AS),
+                allowOtherSender: flag(p.allowOtherSender, 'allowOtherSender', false),
+            };
+            if (request.as === 'send' && request.to.length + request.cc.length + request.bcc.length === 0) {
+                throw new OutlookError('INVALID_REQUEST', 'An email sent immediately needs at least one recipient.');
+            }
+            // Composed as a reply's body is, from a template or with something
+            // to fill, but kept whole. A body with neither is left as written:
+            // a {{…}} in it is the caller's text, not a placeholder.
+            const hasPlaceholders = !!templatePlaceholders && Object.keys(templatePlaceholders).length > 0;
+            if (templateSubject || templateSection || hasPlaceholders) {
+                request.htmlBody = await composeEmailHtml(content, platform);
+            } else if (signatureName) {
+                request.htmlBody = placeSignature(request.htmlBody, await resolveSignatureHtml(platform, signatureName));
+            }
+            return platform.sendEmail(request);
+        },
+
+        async replyToEmail(emailAccount, email, params) {
+            const platform = backend();
+            const account = requiredText(emailAccount, 'emailAccount');
+            const p = requireObject(params, 'params');
+            const request = {
+                account,
+                email: emailLocator(email),
+                replyAll: flag(p.replyAll, 'replyAll', false),
+                as: choice(p.as, 'as', COMPOSE_AS),
+            };
+            const html = await composeReplyHtml(composeContent(account, p), platform);
+            return platform.replyToEmail({ ...request, html });
+        },
+
         async listInboxFolders(emailAccount, options) {
             const platform = backend();
             const o = optionsObject(options);
-            const from = o.from ?? 'inbox';
-            if (from !== 'inbox' && from !== 'mailbox') {
-                throw new InvalidRequestError(`from must be 'inbox' or 'mailbox' (got ${JSON.stringify(from)}).`);
-            }
             return platform.listInboxFolders({
                 account: requiredText(emailAccount, 'emailAccount'),
                 maxDepth: count(o.maxDepth, 'maxDepth', DEFAULTS.folderDepth, 1, 10),
-                from,
+                from: choice(o.from, 'from', ['inbox', 'mailbox']),
             });
         },
 
-        async moveOutlookEmails(emailAccount, entryIds, folder, options) {
+        async moveEmails(emailAccount, entryIds, folder, options) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const ids = entryIdList(entryIds);
@@ -384,7 +285,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 movedEmails: [],
                 failed: []
             };
-            return platform.moveOutlookEmails({
+            return platform.moveEmails({
                 account,
                 entryIds: ids,
                 folder: ref,
@@ -393,10 +294,21 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             });
         },
 
-        async listOutlookDrafts(emailAccount, options) {
+        async deleteEmails(emailAccount, entryIds, options) {
+            const platform = backend();
+            const account = requiredText(emailAccount, 'emailAccount');
+            const ids = entryIdList(entryIds);
+            const o = optionsObject(options);
+            const allowProtected = flag(o.allowProtected, 'allowProtected', false);
+            const dryRun = flag(o.dryRun, 'dryRun', false);
+            if (ids.length === 0) return { deleted: 0, emails: [], failed: [] };
+            return platform.deleteEmails({ account, entryIds: ids, allowProtected, dryRun });
+        },
+
+        async listDrafts(emailAccount, options) {
             const platform = backend();
             const o = optionsObject(options);
-            return platform.listOutlookDrafts({
+            return platform.listDrafts({
                 account: requiredText(emailAccount, 'emailAccount'),
                 limit: count(o.limit, 'limit', DEFAULTS.draftsLimit, 1, 100_000),
                 previewChars: count(o.previewChars, 'previewChars', DEFAULTS.draftsPreviewChars, 0, 1_000_000),
@@ -411,76 +323,40 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             return platform.sendDrafts({ account, entryIds: ids });
         },
 
-        async sendAllDrafts(emailAccount) {
-            const platform = backend();
-            return platform.sendAllDrafts({ account: requiredText(emailAccount, 'emailAccount') });
-        },
-
-        async deleteOutlookDrafts(emailAccount, entryIds) {
+        async deleteDrafts(emailAccount, entryIds) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const ids = entryIdList(entryIds);
             if (ids.length === 0) return { deleted: 0, failed: [] };
-            return platform.deleteOutlookDrafts({ account, entryIds: ids });
+            return platform.deleteDrafts({ account, entryIds: ids });
         },
 
-        async deleteOutlookEmails(emailAccount, entryIds, options) {
+        async saveEmailAttachments(email, fileNames, options) {
             const platform = backend();
-            const account = requiredText(emailAccount, 'emailAccount');
-            const ids = entryIdList(entryIds);
-            const o = optionsObject(options);
-            const allowProtected = flag(o.allowProtected, 'allowProtected', false);
-            const dryRun = flag(o.dryRun, 'dryRun', false);
-            if (ids.length === 0) return deleteMailResult(dryRun, []);
-            return platform.deleteOutlookEmails({ account, entryIds: ids, allowProtected, dryRun });
+            const target = emailLocator(email);
+            const names = nameList(fileNames, 'fileNames');
+            const destDir = optionalText(optionsObject(options).destDir, 'destDir');
+            if (names.length === 0) return [];
+            const destination = attachmentDestination(destDir === undefined ? undefined : path.resolve(destDir));
+            try {
+                return await platform.saveEmailAttachments({
+                    email: target,
+                    fileNames: names,
+                    destDir: destination.dir
+                });
+            } catch (error) {
+                destination.discardIfUnused();
+                throw error;
+            }
         },
 
-        async purgeDeletedItems(emailAccount, options) {
-            const platform = backend();
-            const o = optionsObject(options);
-            return platform.purgeDeletedItems({
-                account: requiredText(emailAccount, 'emailAccount'),
-                olderThanDays: count(o.olderThanDays, 'olderThanDays', 0, 0, 36_500),
-                dryRun: flag(o.dryRun, 'dryRun', false),
-            });
-        },
-
-        async saveEmailAttachment(email, fileName, options) {
-            const [saved] = await saveEmailAttachments(email, [fileName], options);
-            if (!saved) throw new NotFoundError('attachment', `Attachment '${fileName}' was not saved.`);
-            return saved;
-        },
-
-        saveEmailAttachments,
-
-        async cleanUndeliverableEmails(emailAccount, options) {
+        async listBounces(emailAccount, options) {
             const platform = backend();
             const o = optionsObject(options);
-            return platform.cleanUndeliverableEmails({
+            return platform.listBounces({
                 account: requiredText(emailAccount, 'emailAccount'),
                 daysBack: count(o.daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS),
-                // Deleting has to be asked for.
-                dryRun: flag(o.dryRun, 'dryRun', true),
-            });
-        },
-
-        async collectBouncedRecipients(emailAccount, options) {
-            const platform = backend();
-            const o = optionsObject(options);
-            return platform.collectBouncedRecipients({
-                account: requiredText(emailAccount, 'emailAccount'),
-                daysBack: count(o.daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS),
-                includeDeletedItems: flag(o.includeDeletedItems, 'includeDeletedItems', true),
-            });
-        },
-
-        async readSentRecipientGroups(emailAccount, options) {
-            const platform = backend();
-            const o = optionsObject(options);
-            return platform.readSentRecipientGroups({
-                account: requiredText(emailAccount, 'emailAccount'),
-                daysBack: count(o.daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS),
-                limit: count(o.limit, 'limit', DEFAULTS.sentGroupsLimit, 1, 100_000),
+                includeDeletedItems: false,
             });
         },
 
@@ -490,18 +366,18 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             const o = optionsObject(options);
             const daysBack = count(o.daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS);
             const includeDeletedItems = flag(o.includeDeletedItems, 'includeDeletedItems', true);
-            const bounced = await platform.collectBouncedRecipients({ account, daysBack, includeDeletedItems });
+            const bounces = await platform.listBounces({ account, daysBack, includeDeletedItems });
             const sent = await platform.readSentRecipientGroups({ account, daysBack, limit: DEFAULTS.sentGroupsLimit });
-            return buildBounceReport(account, daysBack, bounced, sent);
+            return buildBounceReport(account, daysBack, bounces, sent);
         },
 
-        async listOutlookSignatures() {
-            return backend().listOutlookSignatures();
+        async listSignatures() {
+            return backend().listSignatures();
         },
 
-        async readOutlookSignatureHtml(name) {
+        async readSignatureHtml(name) {
             const platform = backend();
-            return platform.readOutlookSignatureHtml(requiredText(name, 'name'));
+            return platform.readSignatureHtml(requiredText(name, 'name'));
         },
 
         async readTemplateEmails(emailAccount, options) {
@@ -527,47 +403,21 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 htmlBody: requiredContent(t.htmlBody, 'htmlBody'),
             });
         },
-
-        async editEmailTemplate(label, currentHtml) {
-            const platform = backend();
-            return platform.editEmailTemplate({
-                label: requiredText(label, 'label'),
-                html: requiredContent(currentHtml, 'currentHtml'),
-            });
-        },
     };
 }
 
-// ── Instances and capabilities ───────────────────────────────────────────
+// ── Bridges ──────────────────────────────────────────────────────────────
 
-/**
- * A bridge carrying its own settings, plus capability discovery.
- *
- * The exported functions are the same operations under the process-wide
- * settings; an instance is what to use when the process holds more than one
- * caller, or when a call needs its own timeout or AbortSignal.
- */
+/** The operations, with the settings they run under. */
 export interface OutlookBridgeInstance extends OutlookBridge {
     /** The settings this bridge runs with. */
     readonly options: ResolvedConfig;
 
-    /** Which operations work on this machine. */
-    capabilities(): CapabilityMap;
-
-    /** Whether one operation works on this machine. */
-    supports(operation: BridgeCapability): boolean;
-
     /**
      * A bridge like this one with some settings changed — how one call gets its
-     * own budget or cancellation: `bridge.withOptions({ signal }).readInboxEmails(...)`.
+     * own budget or cancellation: `bridge.withOptions({ signal }).listEmails(...)`.
      */
     withOptions(options: BridgeOptions): OutlookBridgeInstance;
-}
-
-function capabilityMap(backend: Backend | null, supported: readonly BridgeCapability[] = OPERATIONS): CapabilityMap {
-    return Object.freeze(Object.fromEntries(
-        OPERATIONS.map(name => [name, backend !== null && supported.includes(name)]),
-    )) as CapabilityMap;
 }
 
 type AnyOperation = (...args: unknown[]) => Promise<unknown>;
@@ -579,80 +429,56 @@ type AnyOperation = (...args: unknown[]) => Promise<unknown>;
  * in place around each call rather than passed into it: `withConfig` scopes it
  * to the call's whole async subtree, which is why two bridges with different
  * settings can run concurrently without seeing each other's.
- *
- * `supported` is for a backend that does only some of the operations: the rest
- * reject as NOT_IMPLEMENTED without reaching it.
  */
-export function createBridge(
-    backend: Backend | null,
-    config: ResolvedConfig,
-    supported: readonly BridgeCapability[] = OPERATIONS,
-): OutlookBridgeInstance {
-    const operations = createOperations(backend) as unknown as Record<BridgeCapability, AnyOperation>;
-    const map = capabilityMap(backend, supported);
-    const instance: Record<string, unknown> = {
+export function createBridge(backend: Backend | null, config: ResolvedConfig): OutlookBridgeInstance {
+    const operations = Object.entries(createOperations(backend) as unknown as Record<string, AnyOperation>)
+        .map(([name, operation]) => [name, (...args: unknown[]) => withConfig(config, () => operation(...args))]);
+    return {
+        ...Object.fromEntries(operations) as OutlookBridge,
         options: Object.freeze({ ...config }),
-        capabilities: () => map,
-        supports: (operation: BridgeCapability) => map[operation] === true,
-        withOptions: (options: BridgeOptions) => createBridge(backend, mergeOptions(config, options), supported),
+        withOptions: options => createBridge(backend, mergeOptions(config, options)),
     };
-    for (const name of OPERATIONS) {
-        if (!supported.includes(name)) {
-            instance[name] = async () => {
-                throw new NotImplementedError(name, 'gmail', `${name} is not available for a Gmail mailbox.`);
-            };
-            continue;
-        }
-        instance[name] = (...args: unknown[]) => withConfig(config, () => operations[name](...args));
+}
+
+/** This machine's backend, or null where Outlook can't be automated. */
+function platformBackend(): Backend | null {
+    switch (process.platform) {
+        case 'win32':
+            return windowsBackend;
+        case 'darwin':
+            return macBackend;
+        default:
+            return null;
     }
-    return instance as unknown as OutlookBridgeInstance;
 }
 
 /**
- * A bridge with its own settings, isolated from `configure()` and from every
- * other bridge. Options left out take the process-wide values as they stand
- * when this is called.
+ * A bridge to the Outlook on this machine. Its settings are its own: no other
+ * bridge sees them.
  *
  * ```ts
  * const outlook = createOutlookBridge({ timeoutMs: 30_000 });
- * const recent = await outlook.readInboxEmails('me@example.com', { daysBack: 7 });
+ * const recent = await outlook.listEmails('me@example.com', { daysBack: 7 });
  * ```
  */
 export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeInstance {
-    return createBridge(PLATFORM_BACKEND, mergeOptions(getGlobalConfig(), options));
+    return createBridge(platformBackend(), mergeOptions(DEFAULT_CONFIG, options));
 }
 
 /**
  * A bridge to Gmail mailboxes through Google's API, with no Outlook involved:
  * the same operations, the same results, on any platform. Labels are presented as
  * Outlook's folders, and what Outlook opens in a window opens in the browser.
- * `capabilities()` says which few have no counterpart and reject as NOT_IMPLEMENTED.
+ * `readSelectedEmail` has no counterpart there and rejects as NOT_IMPLEMENTED.
  *
  * ```ts
  * const gmail = createGmailBridge({
  *     accounts: () => ['me@example.com'],
  *     accessToken: account => tokenFor(account),
  * });
- * const recent = await gmail.readInboxEmails('me@example.com', { daysBack: 7 });
+ * const recent = await gmail.listEmails('me@example.com', { daysBack: 7 });
  * ```
  */
 export function createGmailBridge(access: GmailAccess, options: BridgeOptions = {}): OutlookBridgeInstance {
-    // The backend leaves out the methods Gmail has no counterpart for; createBridge
-    // refuses every other operation before it would call one that isn't there.
-    return createBridge(gmailBackend(access) as Backend, mergeOptions(getGlobalConfig(), options), OPERATIONS.filter(worksOnGmail));
+    return createBridge(gmailBackend(access), mergeOptions(DEFAULT_CONFIG, options));
 }
-
-const PLATFORM_CAPABILITIES = capabilityMap(PLATFORM_BACKEND);
-
-/** Which operations work on this machine: all of them on Windows and macOS, none elsewhere. */
-export function capabilities(): CapabilityMap {
-    return PLATFORM_CAPABILITIES;
-}
-
-/** Whether one operation works on this machine. */
-export function supports(operation: BridgeCapability): boolean {
-    return PLATFORM_CAPABILITIES[operation] === true;
-}
-
-/** The operations under the process-wide settings — what the package exports as plain functions. */
-export const defaultBridge: OutlookBridge = createOperations(PLATFORM_BACKEND);

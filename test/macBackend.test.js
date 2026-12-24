@@ -112,24 +112,23 @@ function probeCases() {
     const attachment = tempFileWith('report.pdf');
     const destDir = tempDir('ob-mac-probe-');
     return {
-        sendOutlookEmail: {
-            run: () => outlook.sendOutlookEmail({
-                emailAccount: PROBE,
+        sendEmail: {
+            run: () => outlook.sendEmail(PROBE, {
                 to: `"${PROBE.replace(/"/g, '')}" <a@example.com>`,
                 cc: 'c@example.com',
                 subject: PROBE,
                 htmlBody: `<p>${PROBE}</p>`,
                 attachments: [attachment],
-                openDraftWindow: false,
+                as: 'draft',
             }),
         },
-        replyOutlookEmail: {
-            run: () => outlook.replyOutlookEmail({
-                emailAccount: PROBE, entryId: '1263', htmlBody: `<p>${PROBE}</p>`, replyAll: true,
+        replyToEmail: {
+            run: () => outlook.replyToEmail(PROBE, '1263', {
+                htmlBody: `<p>${PROBE}</p>`, replyAll: true,
             }),
         },
-        readInboxEmails: {
-            run: () => outlook.readInboxEmails(PROBE, {folder: `Inbox\\${PROBE}`}),
+        listEmails: {
+            run: () => outlook.listEmails(PROBE, {folder: `Inbox\\${PROBE}`}),
             responses: ['1263\t2026-08-01 09:30\n'],
         },
         searchInboxByFilter: {
@@ -140,37 +139,31 @@ function probeCases() {
         },
         listInboxFolders: {run: () => outlook.listInboxFolders(PROBE)},
         listMailboxFolders: {run: () => outlook.listInboxFolders(PROBE, {from: 'mailbox'})},
-        moveOutlookEmails: {
-            run: () => outlook.moveOutlookEmails(PROBE, ['1263'], `Clients\\${PROBE}`, {createIfMissing: true}),
+        moveEmails: {
+            run: () => outlook.moveEmails(PROBE, ['1263'], `Clients\\${PROBE}`, {createIfMissing: true}),
             responses: [row('1', 'true')],
         },
-        listOutlookDrafts: {run: () => outlook.listOutlookDrafts(PROBE)},
+        listDrafts: {run: () => outlook.listDrafts(PROBE)},
         sendDrafts: {run: () => outlook.sendDrafts(PROBE, ['1263']), responses: [row('1')]},
-        deleteOutlookDrafts: {run: () => outlook.deleteOutlookDrafts(PROBE, ['1263']), responses: [row('1')]},
-        sendAllDrafts: {run: () => outlook.sendAllDrafts(PROBE)},
-        deleteOutlookEmails: {run: () => outlook.deleteOutlookEmails(PROBE, ['1263'])},
-        purgeDeletedItems: {
-            run: () => outlook.purgeDeletedItems(PROBE, {olderThanDays: 30}),
-            responses: [row('1263', 'false'), row('1', '0')],
-        },
+        deleteDrafts: {run: () => outlook.deleteDrafts(PROBE, ['1263']), responses: [row('1')]},
+        deleteEmails: {run: () => outlook.deleteEmails(PROBE, ['1263'])},
         saveEmailAttachments: {
             run: () => outlook.saveEmailAttachments('1263', [PROBE], {destDir}),
             responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', names(PROBE))],
         },
-        cleanUndeliverableEmails: {
-            run: () => outlook.cleanUndeliverableEmails(PROBE, {dryRun: false}),
+        listBounces: {
+            run: () => outlook.listBounces(PROBE),
             responses: [
                 row('1263', 'Undeliverable: x', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30'),
                 row('1263', 'failed for bob@example.com'),
-                row('1'),
             ],
         },
-        collectBouncedRecipients: {run: () => outlook.collectBouncedRecipients(PROBE)},
-        readSentRecipientGroups: {
-            run: () => outlook.readSentRecipientGroups(PROBE),
-            responses: [row('1263', PROBE, '2026-08-01 09:30')],
+        readBounceReport: {
+            run: () => outlook.readBounceReport(PROBE),
+            // Nothing in the Inbox or Deleted Items, then what was sent.
+            responses: ['', '', row('1263', PROBE, '2026-08-01 09:30')],
         },
-        readOutlookSignatureHtml: {run: () => outlook.readOutlookSignatureHtml(PROBE)},
+        readSignatureHtml: {run: () => outlook.readSignatureHtml(PROBE)},
         readTemplateEmails: {
             run: () => outlook.readTemplateEmails(PROBE, {folder: PROBE, subject: PROBE}),
             responses: [row('1', 'Templates') + row('1263', PROBE, '2026-08-01 09:30')],
@@ -178,10 +171,6 @@ function probeCases() {
         saveTemplateEmail: {
             run: () => outlook.saveTemplateEmail(PROBE, {subject: PROBE, folder: PROBE, htmlBody: `<p>${PROBE}</p>`}),
             responses: [row('Templates', 'false')],
-        },
-        editEmailTemplate: {
-            run: () => outlook.editEmailTemplate(PROBE, `<p>${PROBE}</p>`),
-            responses: ['<p>edited</p>'],
         },
     };
 }
@@ -266,8 +255,8 @@ test('a script file is written as UTF-8 that osascript reads back unchanged', {s
 
 // ── A script's output decodes into the shape Windows returns ─────────────
 
-test('readInboxEmails pairs the index with the details and keeps the folder path', async () => {
-    const mail = await decode(() => outlook.readInboxEmails(ACCOUNT, {folder: 'Inbox\\Clients'}), [
+test('listEmails pairs the index with the details and keeps the folder path', async () => {
+    const mail = await decode(() => outlook.listEmails(ACCOUNT, {folder: 'Inbox\\Clients'}), [
         '1263\t2026-08-01 09:30\n1264\t2026-08-02 11:00\n',
         row('1264', ' Later ', 'Al Roe', 'al@x.com', 'preview B', '') +
         row('1263', ' Subject A ', 'Jo Doe', 'jo@x.com', 'preview A', names('a.pdf', 'b.pdf')),
@@ -277,35 +266,43 @@ test('readInboxEmails pairs the index with the details and keeps the folder path
     assert.deepEqual(mail[1], {
         entryId: '1263',
         storeId: '',
+        folderPath: '\\\\someone@example.com\\Inbox\\Clients',
         subject: 'Subject A',
         senderName: 'Jo Doe',
         senderEmail: 'jo@x.com',
         receivedTime: '2026-08-01 09:30',
-        bodyPreview: 'preview A',
         attachmentNames: ['a.pdf', 'b.pdf'],
-        attachmentCount: 2,
-        folderPath: '\\\\someone@example.com\\Inbox\\Clients',
+        body: 'preview A',
+        quoted: '',
     });
 });
 
-test('readInboxEmails takes the newest, not the first, when the limit bites', async () => {
-    const mail = await decode(() => outlook.readInboxEmails(ACCOUNT, {limit: 1}), [
+test('listEmails takes the newest, not the first, when the limit bites', async () => {
+    const mail = await decode(() => outlook.listEmails(ACCOUNT, {limit: 1}), [
         '1\t2026-08-01 09:30\n2\t2026-08-05 09:30\n3\t2026-08-03 09:30\n',
         row('2', 'Newest', '', '', '', ''),
     ]);
     assert.deepEqual(mail.map(m => m.entryId), ['2']);
 });
 
-test('readEmailBody splits the quoted original off the reply', async () => {
+test('readEmailBody splits the quoted original off the reply, and says where the email is', async () => {
     const body = 'Thanks, noted.\n\nOn 1 Aug 2026, Jo wrote:\n> the original';
-    const result = await decode(() => outlook.readEmailBody('1263', {includeQuoted: true}), [
-        row('1263', ' Re: Rates ', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30', names('a.pdf'), body),
+    const result = await decode(() => outlook.readEmailBody('1263'), [
+        row('1263', ' Re: Rates ', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30', names('a.pdf'), body)
+        + row(ACCOUNT, `Clients${LS}Inbox`, '7'),
     ]);
-    assert.equal(result.subject, 'Re: Rates');
-    assert.equal(result.body, 'Thanks, noted.');
-    assert.match(result.quotedOriginal, /the original/);
-    assert.deepEqual(result.attachmentNames, ['a.pdf']);
-    assert.equal(result.attachmentCount, 1);
+    assert.deepEqual(result, {
+        entryId: '1263',
+        storeId: '',
+        folderPath: '\\\\someone@example.com\\Inbox\\Clients',
+        subject: 'Re: Rates',
+        senderName: 'Jo Doe',
+        senderEmail: 'jo@x.com',
+        receivedTime: '2026-08-01 09:30',
+        attachmentNames: ['a.pdf'],
+        body: 'Thanks, noted.',
+        quoted: 'On 1 Aug 2026, Jo wrote:\n> the original',
+    });
 });
 
 test('readSelectedEmail rebuilds the folder it sits in from its container chain', async () => {
@@ -387,8 +384,8 @@ test('searchInboxByFilter never walks into a root that holds no incoming mail', 
     }
 });
 
-test('listOutlookDrafts sorts newest first and reports truncation against the whole folder', async () => {
-    const result = await decode(() => outlook.listOutlookDrafts(ACCOUNT, {limit: 1}), [
+test('listDrafts sorts newest first and reports truncation against the whole folder', async () => {
+    const result = await decode(() => outlook.listDrafts(ACCOUNT, {limit: 1}), [
         row('1', 'Older', 'Jo Doe', 'jo@x.com', '  spaced   body  ', '2', '2026-08-01 09:30') +
         row('2', 'Newer', 'Al Roe', 'al@x.com', 'b', '0', '2026-08-03 09:30'),
     ]);
@@ -396,7 +393,7 @@ test('listOutlookDrafts sorts newest first and reports truncation against the wh
     assert.equal(result.truncated, true);
     assert.deepEqual(result.drafts.map(d => d.entryId), ['2']);
     assert.deepEqual(result.foldersScanned, ['\\\\someone@example.com\\Drafts']);
-    const older = await decode(() => outlook.listOutlookDrafts(ACCOUNT), [
+    const older = await decode(() => outlook.listDrafts(ACCOUNT), [
         row('1', 'Older', 'Jo Doe', 'jo@x.com', '  spaced   body  ', '2', '2026-08-01 09:30'),
     ]);
     assert.equal(older.truncated, false);
@@ -405,19 +402,19 @@ test('listOutlookDrafts sorts newest first and reports truncation against the wh
     assert.deepEqual(older.drafts[0].toEmails, ['jo@x.com']);
 });
 
-test('a draft set to send from another account is neither listed nor sent by sendAllDrafts', async () => {
+test('a draft set to send from another account is not listed, and is refused when named', async () => {
     const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], async () => {
-        await outlook.listOutlookDrafts(ACCOUNT);
-        await outlook.sendAllDrafts(ACCOUNT);
+        await outlook.listDrafts(ACCOUNT);
+        await outlook.sendDrafts(ACCOUNT, ['1263']);
     }, ['', row('0')]);
     if (error) throw error;
-    const [list, sendAll] = scripts;
+    const [list, send] = scripts;
     for (const script of scripts) {
         assert.match(script, /set boundElsewhere to \(boundTo is not "" and boundTo is not "someone@example\.com"\)/);
     }
     assert.match(list, /if not boundElsewhere then set out to out &/);
-    // Skipped, as Windows skips it, rather than sent from the account it names.
-    assert.match(sendAll, /if not boundElsewhere then\s+try\s+set subj[^]*?send theMsg[^]*?end if/);
+    const refusal = send.indexOf('if boundElsewhere then error "draft is not bound to this account - refusing to send"');
+    assert.ok(refusal > 0 && refusal < send.indexOf('send theMsg'), 'before it is sent');
 });
 
 test('a batch reports the summary and the per-item failures apart', async () => {
@@ -427,7 +424,7 @@ test('a batch reports the summary and the per-item failures apart', async () => 
     assert.equal(sent.sent, 1);
     assert.deepEqual(sent.failed, [{entryId: '1264', subject: 'Stuck', error: 'draft is not bound to this account'}]);
 
-    const moved = await decode(() => outlook.moveOutlookEmails(ACCOUNT, ['1263', '1264'], 'Archive'), [
+    const moved = await decode(() => outlook.moveEmails(ACCOUNT, ['1263', '1264'], 'Archive'), [
         row('2', 'true', ['1263:1300', '1264:'].join(LS)),
     ]);
     assert.deepEqual(moved, {
@@ -441,7 +438,7 @@ test('a batch reports the summary and the per-item failures apart', async () => 
 
 test('a moved message is followed to its new id: the one kept, else the one the folder gained with its subject', async () => {
     const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () =>
-        outlook.moveOutlookEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false', '1263:1263')]);
+        outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false', '1263:1263')]);
     if (error) throw error;
     const [script] = scripts;
     const loop = script.slice(script.indexOf('repeat with theId'), script.lastIndexOf('end repeat'));
@@ -463,7 +460,7 @@ test('a moved message is followed to its new id: the one kept, else the one the 
 test('each move is confirmed on its own, and a silent no-op goes through the Move dialog as that item', async () => {
     let moved;
     const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], async () => {
-        moved = await outlook.moveOutlookEmails(ACCOUNT, ['1263', '1264'], 'Archive');
+        moved = await outlook.moveEmails(ACCOUNT, ['1263', '1264'], 'Archive');
     }, [row('1', 'false') + row('1264', 'Stuck', "Outlook's Move dialog found no folder named 'Archive'.")]);
     if (error) throw error;
     const [script] = scripts;
@@ -483,7 +480,7 @@ test('the Move dialog is named the way it lists a folder: its name, then the mai
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveOutlookEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
     if (error) throw error;
     const [script] = scripts;
     const label = script.slice(script.indexOf('set scopeId to id of scopeFolder'), script.indexOf('set movedCount to 0'));
@@ -498,7 +495,7 @@ test('the Move dialog is pressed only when its search shows the one folder, and 
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveOutlookEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
     if (error) throw error;
     const [script] = scripts;
     const handler = script.slice(script.indexOf('on fileThroughMoveDialog('), script.indexOf('end fileThroughMoveDialog'));
@@ -526,7 +523,7 @@ test('the Move dialog says which privacy setting macOS wants, in plain ASCII', a
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveOutlookEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
     if (error) throw error;
     const [script] = scripts;
     assert.match(script, /if not \(UI elements enabled\) then error number -25211/, 'asked before Outlook is touched');
@@ -539,7 +536,7 @@ test('the Move dialog says which privacy setting macOS wants, in plain ASCII', a
 });
 
 test('an id macOS cannot use is reported beside the ids that worked', async () => {
-    const moved = await decode(() => outlook.moveOutlookEmails(ACCOUNT, ['1263', 'AABBCC'], 'Archive'), [
+    const moved = await decode(() => outlook.moveEmails(ACCOUNT, ['1263', 'AABBCC'], 'Archive'), [
         row('1', 'false'),
     ]);
     assert.equal(moved.moved, 1);
@@ -551,8 +548,8 @@ test('a delete or a move refuses mail it cannot show to be the account\'s, befor
     // A message id resolves against the whole application, so this is the
     // counterpart of Windows resolving every id in the account's own store.
     const cases = [
-        ['delete', 'delete theMsg', () => outlook.deleteOutlookEmails(ACCOUNT, ['1263'], {allowProtected: true}), ''],
-        ['move', 'move theMsg to scopeFolder', () => outlook.moveOutlookEmails(ACCOUNT, ['1263'], 'Archive'), row('1', 'false')],
+        ['delete', 'delete theMsg', () => outlook.deleteEmails(ACCOUNT, ['1263'], {allowProtected: true}), ''],
+        ['move', 'move theMsg to scopeFolder', () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), row('1', 'false')],
     ];
     for (const [verb, action, run, response] of cases) {
         const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], run, [response]);
@@ -574,14 +571,14 @@ test('a mailbox with no account object is vouched for by the root folder the pro
         const {
             scripts,
             error
-        } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteOutlookEmails(ACCOUNT, ['1263']));
+        } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteEmails(ACCOUNT, ['1263']));
         if (error) throw error;
         assert.match(scripts[0], /if acctRootId is missing value then set acctRootId to 142/);
     });
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteOutlookEmails(ACCOUNT, ['1263']));
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteEmails(ACCOUNT, ['1263']));
     if (error) throw error;
     assert.doesNotMatch(scripts[0], /set acctRootId to \d/, 'with no profile row, only the account object can name the root');
 });
@@ -612,20 +609,18 @@ async function composedScript(accounts, operation) {
 }
 
 const COMPOSERS = {
-    replyOutlookEmail: extra => outlook.replyOutlookEmail({
-        emailAccount: ACCOUNT,
-        entryId: '1263',
+    replyToEmail: extra => outlook.replyToEmail(ACCOUNT, '1263', {
         htmlBody: '<p>ok</p>', ...extra
     }),
-    sendOutlookEmail: extra => outlook.sendOutlookEmail({
-        emailAccount: ACCOUNT, to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>', ...extra,
+    sendEmail: extra => outlook.sendEmail(ACCOUNT, {
+        to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>', ...extra,
     }),
 };
 
 test('a draft from a mailbox with no account object is filed through its window, once it is from that mailbox', async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
-        const variable = name === 'replyOutlookEmail' ? 'theReply' : 'newMsg';
-        const script = await composedScript([PROFILED_MAILBOX], () => compose({openDraftWindow: false}));
+        const variable = name === 'replyToEmail' ? 'theReply' : 'newMsg';
+        const script = await composedScript([PROFILED_MAILBOX], () => compose({as: 'draft'}));
         assert.doesNotMatch(script, /INVALID_REQUEST\] Outlook publishes no account object/, `${name}: a draft is not refused`);
         assert.match(script, /set draftsFolder to mail folder id 147/, `${name}: the mailbox's own Drafts, by id`);
         assert.match(
@@ -646,7 +641,7 @@ test('a draft from a mailbox with no account object is filed through its window,
 
 test('a mailbox with no account object still cannot send or show mail as it is composed', async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
-        for (const extra of [{sendImmediately: true}, {openDraftWindow: true}]) {
+        for (const extra of [{as: 'send'}, {as: 'window'}, {}]) {
             const script = await composedScript([PROFILED_MAILBOX], () => compose(extra));
             assert.match(script, /INVALID_REQUEST\] Outlook publishes no account object for 'someone@example\.com'/, `${name} ${JSON.stringify(extra)}`);
         }
@@ -654,7 +649,7 @@ test('a mailbox with no account object still cannot send or show mail as it is c
 });
 
 test('allowOtherSender shows an email its mailbox cannot be set on, and says which it is from', async () => {
-    const show = () => COMPOSERS.sendOutlookEmail({allowOtherSender: true});
+    const show = () => COMPOSERS.sendEmail({allowOtherSender: true});
     const script = await composedScript([PROFILED_MAILBOX], show);
     assert.doesNotMatch(script, /Outlook publishes no account object/, 'it is not refused');
     assert.match(script, /if targetAcct is not missing value then\s+set account of newMsg to targetAcct\s+open newMsg/, 'bound where it can be');
@@ -662,31 +657,21 @@ test('allowOtherSender shows an email its mailbox cannot be set on, and says whi
     assert.doesNotMatch(script, /^\s*send newMsg/m);
     assert.deepEqual(await decode(show, ['other@example.com\n']), {draftEntryId: '', sendsFrom: 'other@example.com'});
     // It is about a shown email only: one sent or filed is still from its own mailbox or not at all.
-    const sent = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendOutlookEmail({
+    const sent = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendEmail({
         allowOtherSender: true,
-        sendImmediately: true
+        as: 'send'
     }));
     assert.match(sent, /INVALID_REQUEST\] Outlook publishes no account object/);
-    const filed = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendOutlookEmail({
+    const filed = await composedScript([PROFILED_MAILBOX], () => COMPOSERS.sendEmail({
         allowOtherSender: true,
-        openDraftWindow: false
+        as: 'draft'
     }));
     assert.match(filed, /Outlook would send this draft from another mailbox/);
 });
 
-test('an edited template is looked for in every Drafts, and only among the new ones', async () => {
-    const script = await composedScript([PROFILED_MAILBOX], () => outlook.editEmailTemplate('T', '<p>x</p>').catch(() => undefined));
-    assert.match(script, /set draftsIds to \{147\}/, "a mailbox with no account object, by its folder's id");
-    assert.match(script, /set end of draftsIds to id of drafts\n/, "On My Computer's");
-    assert.match(script, /set end of draftsIds to id of \(drafts of a\)/, "an account's");
-    assert.ok(script.indexOf('set knownIds to knownIds &') < script.indexOf('make new outgoing message'), 'noted before the window opens');
-    assert.match(script, /if knownIds does not contain theId then/);
-    assert.match(script, /considering case\s+if savedHtml is startHtml then return ""/, 'closed unsaved, the message as it was made is no edit');
-});
-
 test('a draft from an account the profile does not list is filed by move, with no window', async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
-        const script = await composedScript([], () => compose({openDraftWindow: false}));
+        const script = await composedScript([], () => compose({as: 'draft'}));
         assert.match(script, /set draftsFolder to drafts of targetAcct/, name);
         assert.match(script, /^ {4}set account of (theReply|newMsg) to targetAcct$/m, `${name}: bound unconditionally`);
         assert.doesNotMatch(script, /draftWinId/, `${name}: no window`);
@@ -695,7 +680,7 @@ test('a draft from an account the profile does not list is filed by move, with n
 
 test('the window-filed drafts compile', {skip: fs.existsSync('/Applications/Microsoft Outlook.app') ? false : 'needs Outlook installed'}, async () => {
     for (const [name, compose] of Object.entries(COMPOSERS)) {
-        const script = await composedScript([PROFILED_MAILBOX], () => compose({openDraftWindow: false}));
+        const script = await composedScript([PROFILED_MAILBOX], () => compose({as: 'draft'}));
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-osa-'));
         try {
             const input = path.join(dir, 'generated.applescript');
@@ -709,13 +694,13 @@ test('the window-filed drafts compile', {skip: fs.existsSync('/Applications/Micr
     }
 });
 
-test('deleteOutlookEmails protects the roots Windows does, by the names this account gives them', async () => {
+test('deleteEmails protects the roots Windows does, by the names this account gives them', async () => {
     const {PROTECTED_ROOTS} = require('../dist/mail.js');
     const {MAC_ROOT_TERMS} = require('../dist/mac/scripts.js');
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteOutlookEmails(ACCOUNT, ['1263']));
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteEmails(ACCOUNT, ['1263']));
     if (error) throw error;
     for (const rootId of PROTECTED_ROOTS) {
         assert.ok(scripts[0].includes(`set protectedFolder to ${MAC_ROOT_TERMS[rootId]} of targetAcct`), MAC_ROOT_TERMS[rootId]);
@@ -723,48 +708,31 @@ test('deleteOutlookEmails protects the roots Windows does, by the names this acc
     assert.match(scripts[0], /set isProtected to \(protectedNames contains rootName\)/);
 });
 
-test('deleteOutlookEmails counts each outcome and rebuilds the folder path it was found in', async () => {
-    const result = await decode(() => outlook.deleteOutlookEmails(ACCOUNT, ['1', '2', '3']), [
-        row('1', ' Kept ', `Inbox${LS}Clients`, 'refused', 'protected') +
-        row('2', 'Gone', `Archive`, 'deleted', '') +
-        row('3', 'Broken', '', 'failed', 'no such item'),
-    ]);
-    assert.deepEqual(
-        {deleted: result.deleted, refused: result.refused, failed: result.failed},
-        {deleted: 1, refused: 1, failed: 1},
-    );
-    assert.equal(result.items[0].folderPath, '\\\\someone@example.com\\Inbox\\Clients');
-    assert.equal(result.items[0].subject, 'Kept');
-    assert.equal(result.items[2].folderPath, '', 'an item with no chain reports no path');
-});
+test('deleteEmails says where each email was, and lists every one left alone beside why', async () => {
+    const raw = row('1', ' Kept ', `Inbox${LS}Clients`, 'refused', '') +
+        row('2', 'Gone', `Archive`, 'ok', '') +
+        row('3', 'Broken', '', 'failed', 'no such item') +
+        // A failure with nothing to say for itself is a failure all the same.
+        row('4', 'Mute', 'Archive', 'failed', '');
+    const ids = ['1', '2', '3', '4', 'AABB'];
+    const result = await decode(() => outlook.deleteEmails(ACCOUNT, ids), [raw]);
+    assert.equal(result.deleted, 1);
+    assert.deepEqual(result.emails, [{entryId: '2', subject: 'Gone', folderPath: '\\\\someone@example.com\\Archive'}]);
+    assert.deepEqual(result.failed.map(f => [f.entryId, f.subject]), [['AABB', ''], ['1', 'Kept'], ['3', 'Broken'], ['4', 'Mute']]);
+    assert.match(result.failed[1].error, /^received or sent mail, in \\\\someone@example\.com\\Inbox\\Clients - pass allowProtected/);
+    assert.equal(result.failed[2].error, 'no such item');
 
-test('purgeDeletedItems keeps what the window spares and purges the rest', async () => {
-    const result = await decode(() => outlook.purgeDeletedItems(ACCOUNT, {olderThanDays: 30}), [
-        row('1', 'true') + row('2', 'false') + row('3', 'false'),
-        row('2', '0'),
-    ]);
-    assert.deepEqual(result, {
-        folderPath: '\\\\someone@example.com\\Deleted Items',
-        dryRun: false,
-        matched: 2,
-        purged: 2,
-        kept: 1,
-        failed: 0,
-    });
-});
-
-test('a dry-run purge never runs its second script', async () => {
-    const {scripts} = await captureScripts(
-        macRun,
-        ['runOsaScript'],
-        () => outlook.purgeDeletedItems(ACCOUNT, {dryRun: true}),
-        [row('1', 'false')],
-    );
-    assert.equal(scripts.length, 1);
+    const dry = await decode(() => outlook.deleteEmails(ACCOUNT, ids, {dryRun: true}), [raw]);
+    assert.equal(dry.deleted, 0, 'nothing was');
+    assert.deepEqual(dry.emails, result.emails, 'but this one would have been');
 });
 
 test('readSentRecipientGroups lowercases recipients and drops a message with none', async () => {
-    const groups = await decode(() => outlook.readSentRecipientGroups(ACCOUNT), [
+    const groups = await decode(() => macBackend.readSentRecipientGroups({
+        account: ACCOUNT,
+        daysBack: 30,
+        limit: 3000
+    }), [
         row('1', 'Rate request', '2026-08-01 09:30') + row('2', 'No recipients', '2026-08-02 09:30'),
         row('1', `Bob@Example.com${LS}CAROL@example.com`),
     ]);
@@ -776,18 +744,27 @@ test('readSentRecipientGroups lowercases recipients and drops a message with non
     }]);
 });
 
-test('cleanUndeliverableEmails classifies the bounce and mines its failed recipients', async () => {
-    const result = await decode(() => outlook.cleanUndeliverableEmails(ACCOUNT, {dryRun: false}), [
+test('listBounces picks the bounce out of the Inbox, mines its failed recipients, and changes nothing', async () => {
+    let bounces;
+    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], async () => {
+        bounces = await outlook.listBounces(ACCOUNT);
+    }, [
         row('1', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30') +
         row('2', 'An ordinary email', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30'),
         row('1', 'Delivery failed for bob@example.com'),
-        row('1'),
     ]);
-    assert.equal(result.matchedCount, 1);
-    assert.equal(result.deletedCount, 1);
-    assert.equal(result.dryRun, false);
-    assert.deepEqual(result.matched[0].failedRecipients, ['bob@example.com']);
-    assert.ok(result.matched[0].matchedReason, 'a match says why it matched');
+    if (error) throw error;
+    assert.deepEqual(bounces, [{
+        entryId: '1',
+        subject: 'Undeliverable: Rate request',
+        senderName: 'Mail Delivery Subsystem',
+        senderEmail: 'daemon@x.com',
+        receivedTime: '2026-08-01 09:30',
+        matchedReason: 'From mail-delivery system',
+        failedRecipients: ['bob@example.com'],
+    }]);
+    assert.equal(scripts.length, 2, 'the Inbox, then the bounce\'s own text');
+    for (const script of scripts) assert.doesNotMatch(script, /^\s*(delete|move) /m);
 });
 
 // The index's sixth field is the structural bounce signal: whether the message's
@@ -796,36 +773,34 @@ test('cleanUndeliverableEmails classifies the bounce and mines its failed recipi
 test('a bounce only its headers give away is still caught', async () => {
     // A localized subject and an unremarkable sender: no subject phrase and no
     // daemon fingerprint matches, so before the header read this was a miss.
-    const result = await decode(() => outlook.cleanUndeliverableEmails(ACCOUNT, {dryRun: true}), [
+    const bounces = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Unzustellbar: Ratenanfrage', 'Mail Gateway', 'noreply@corp.example', '2026-08-01 09:30', 'true') +
         row('2', 'An ordinary email', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30', 'false'),
         row('1', 'Delivery failed for bob@example.com'),
     ]);
-    assert.equal(result.matchedCount, 1);
-    assert.equal(result.matched[0].entryId, '1', 'the ordinary email is left alone');
-    assert.equal(result.matched[0].matchedReason, 'Non-delivery report (NDR)');
-    assert.deepEqual(result.matched[0].failedRecipients, ['bob@example.com']);
+    assert.deepEqual(bounces.map(b => b.entryId), ['1'], 'the ordinary email is left alone');
+    assert.equal(bounces[0].matchedReason, 'Non-delivery report (NDR)');
+    assert.deepEqual(bounces[0].failedRecipients, ['bob@example.com']);
 });
 
 test('the structural signal outranks the sender fingerprint, as it does on Windows', async () => {
     // Both signals fire. Windows reports the NDR because the message class is
     // tested first, so the same message must report the same reason here.
-    const result = await decode(() => outlook.cleanUndeliverableEmails(ACCOUNT, {dryRun: true}), [
+    const [bounce] = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30', 'true'),
         row('1', 'Delivery failed for bob@example.com'),
     ]);
-    assert.equal(result.matched[0].matchedReason, 'Non-delivery report (NDR)');
+    assert.equal(bounce.matchedReason, 'Non-delivery report (NDR)');
 });
 
 test('a folder whose headers cannot be read still classifies on sender and subject', async () => {
     // The header read is wrapped in a try, so an unreadable folder yields no
     // flags at all — the cheaper rules must still find the bounce.
-    const result = await decode(() => outlook.cleanUndeliverableEmails(ACCOUNT, {dryRun: true}), [
+    const bounces = await decode(() => outlook.listBounces(ACCOUNT), [
         row('1', 'Undeliverable: Rate request', 'Mail Delivery Subsystem', 'daemon@x.com', '2026-08-01 09:30'),
         row('1', 'Delivery failed for bob@example.com'),
     ]);
-    assert.equal(result.matchedCount, 1);
-    assert.equal(result.matched[0].matchedReason, 'From mail-delivery system');
+    assert.deepEqual(bounces.map(b => b.matchedReason), ['From mail-delivery system']);
 });
 
 test('readTemplateEmails reports a missing folder with the folders there are', async () => {
@@ -859,9 +834,9 @@ test('readTemplateEmails strips embedded images and reports the markers a templa
     assert.deepEqual(result.templates[0].sections, ['QUOTE']);
 });
 
-test('replyOutlookEmail reports the addresses the reply actually resolved to', async () => {
+test('replyToEmail reports the addresses the reply actually resolved to', async () => {
     const result = await decode(
-        () => outlook.replyOutlookEmail({emailAccount: ACCOUNT, entryId: '1263', htmlBody: '<p>ok</p>'}),
+        () => outlook.replyToEmail(ACCOUNT, '1263', {htmlBody: '<p>ok</p>'}),
         [['a@example.com, b@example.com', 'RE: Rates', 'jo@x.com', ''].join(FS)],
     );
     assert.deepEqual(result, {
@@ -872,15 +847,18 @@ test('replyOutlookEmail reports the addresses the reply actually resolved to', a
     });
 });
 
-test('replyOutlookEmail reports the id of the reply it filed in Drafts', async () => {
-    const reply = {emailAccount: ACCOUNT, entryId: '1263', htmlBody: '<p>ok</p>', openDraftWindow: false};
+test('replyToEmail reports the id of the reply it filed in Drafts', async () => {
+    const reply = {htmlBody: '<p>ok</p>', as: 'draft'};
     const result = await decode(
-        () => outlook.replyOutlookEmail(reply),
+        () => outlook.replyToEmail(ACCOUNT, '1263', reply),
         [['jo@x.com', 'RE: Rates', 'jo@x.com', '1290'].join(FS)],
     );
     assert.equal(result.draftEntryId, '1290');
 
-    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.replyOutlookEmail(reply));
+    const {
+        scripts,
+        error
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.replyToEmail(ACCOUNT, '1263', reply));
     if (error) throw error;
     const [script] = scripts;
     assert.ok(
@@ -890,17 +868,17 @@ test('replyOutlookEmail reports the id of the reply it filed in Drafts', async (
     assert.doesNotMatch(script, /id of theReply/, 'moving rewrites the id, so the one read before it is stale');
 });
 
-test('sendOutlookEmail reports the id of the draft it filed, and none for a window', async () => {
-    const base = {emailAccount: ACCOUNT, to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>'};
-    assert.deepEqual(await decode(() => outlook.sendOutlookEmail({...base, openDraftWindow: false}), ['1263']), {
+test('sendEmail reports the id of the draft it filed, and none for a window', async () => {
+    const base = {to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>'};
+    assert.deepEqual(await decode(() => outlook.sendEmail(ACCOUNT, {...base, as: 'draft'}), ['1263']), {
         draftEntryId: '1263',
     });
-    assert.deepEqual(await decode(() => outlook.sendOutlookEmail(base), ['']), {draftEntryId: ''});
+    assert.deepEqual(await decode(() => outlook.sendEmail(ACCOUNT, base), ['']), {draftEntryId: ''});
 });
 
 test('a filed draft is named by the id Drafts gained, never the one it had before the move', async () => {
-    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.sendOutlookEmail({
-        emailAccount: ACCOUNT, to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>', openDraftWindow: false,
+    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.sendEmail(ACCOUNT, {
+        to: 'a@example.com', subject: 'Rates', htmlBody: '<p>x</p>', as: 'draft',
     }));
     if (error) throw error;
     const [script] = scripts;
@@ -941,9 +919,8 @@ test('an unnamed attachment keeps its place, so the attachment saved is the one 
     if (error) throw error;
     assert.match(scripts[1], /save \(item 2 of attachments of theMsg\)/, 'item 1 is the unnamed inline image');
 
-    const body = await decode(() => outlook.readEmailBody('1263'), [detail]);
-    assert.deepEqual(body.attachmentNames, ['', 'invoice.pdf']);
-    assert.equal(body.attachmentCount, 2, 'an unnamed attachment still counts, as on Windows');
+    const email = await decode(() => outlook.readEmailBody('1263'), [detail]);
+    assert.deepEqual(email.attachmentNames, ['', 'invoice.pdf'], 'an unnamed attachment is still listed, as on Windows');
 });
 
 test('a positional list keeps empty elements, and an empty list stays empty, under osascript', {skip: needsOsascript}, () => {
@@ -1007,23 +984,23 @@ async function withProfile(accounts, refusal, check) {
 
 test('nothing to list while macOS refuses the profile is that refusal, not an empty list', async () => {
     await withProfile([], REFUSAL, async () => {
-        const {error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.getOutlookAccounts(), ['']);
+        const {error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.getAccounts(), ['']);
         assert.equal(error?.code, 'PERMISSION_DENIED');
         assert.equal(error.message, `No Outlook mailbox could be listed. ${REFUSAL}`);
         assert.deepEqual(
-            await decode(() => outlook.getOutlookAccounts(), ['ops@example.com']),
+            await decode(() => outlook.getAccounts(), ['ops@example.com']),
             ['ops@example.com'],
             'a list that found something is kept: what it holds works',
         );
     });
     await withProfile([], null, async () => {
-        assert.deepEqual(await decode(() => outlook.getOutlookAccounts(), ['']), [], 'nothing refused, nothing found');
+        assert.deepEqual(await decode(() => outlook.getAccounts(), ['']), [], 'nothing refused, nothing found');
     });
 });
 
 test('an address the refused profile could not confirm fails as PERMISSION_DENIED when the probe misses it too', async () => {
     const lookup = async () => {
-        const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.readInboxEmails(ACCOUNT));
+        const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], () => outlook.listEmails(ACCOUNT));
         if (error) throw error;
         return scripts[0];
     };
@@ -1068,7 +1045,7 @@ test('profileRefusal tells macOS refusing the profile apart from there being non
 test('a move beside the Inbox walks from the root folder the profile names, and reports that path', async () => {
     let moved;
     const script = await composedScript([PROFILED_MAILBOX], async () => {
-        moved = await outlook.moveOutlookEmails(ACCOUNT, ['1263'], '\\\\someone@example.com\\Processed');
+        moved = await outlook.moveEmails(ACCOUNT, ['1263'], '\\\\someone@example.com\\Processed');
     });
     assert.match(script, /set scopeFolder to mail folder id 142/, 'the top of the mailbox, by id');
     assert.doesNotMatch(script, /mail folder id 148/, 'not the Inbox');

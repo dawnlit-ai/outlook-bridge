@@ -19,7 +19,7 @@ import {
     safeFileName,
     uniqueSavePath,
 } from '../shared/attachmentMatch';
-import { NotFoundError } from '../errors';
+import { OutlookError } from '../errors';
 import type { SaveAttachmentsRequest } from '../backend';
 import type { SavedAttachment } from '../types';
 
@@ -41,11 +41,11 @@ end tell`, 'quick');
     const picks = request.fileNames.map(fileName => {
         const index = findAttachmentIndex(attachmentNames, fileName);
         if (index === -1) {
-            throw new NotFoundError('attachment', attachmentNotFoundMessage({
+            throw new OutlookError('NOT_FOUND', attachmentNotFoundMessage({
                 fileName,
                 ...email,
                 present: attachmentNames.join(', ') || '(none)',
-            }));
+            }), { kind: 'attachment' });
         }
         return { index, fileName: attachmentNames[index] };
     });

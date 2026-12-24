@@ -1,8 +1,7 @@
-// Bounce-backs: finding them, clearing them away, and mining them for the
-// addresses that failed.
-import { psArray, psBool, psInt, psString, runPowerShellJson } from './run';
-import { accountScript, cutoffScript, DELIVERY_STORE_PS, itemsSinceScript, NAMED_STORE_PS, stampPs } from './scripts';
-import { itemFailurePs, itemFailures, num, record, str, strList, toArray } from './json';
+// Bounce-backs: finding them, and mining them for the addresses that failed.
+import { psArray, psInt, psString, runPowerShellJson } from './run';
+import { accountScript, cutoffScript, DELIVERY_STORE_PS, itemsSinceScript, stampPs } from './scripts';
+import { record, str, strList, toArray } from './json';
 import {
     BODY_ADDRESS_PATTERN,
     BOUNCE_DAEMON_ADDRESSES,
@@ -14,13 +13,13 @@ import {
     NDR_MESSAGE_CLASS_PREFIX,
 } from '../shared/bounceRules';
 import { FolderId } from '../mail';
-import type { CleanUndeliverableRequest, CollectBouncesRequest, SentGroupsRequest } from '../backend';
-import type { CleanUndeliverableResult, SentRecipientGroup } from '../types';
+import type { ListBouncesRequest, SentGroupsRequest, SentRecipientGroup } from '../backend';
+import type { Bounce } from '../types';
 
 /**
  * The classifier, generated from the shared rules so Windows and macOS can't
- * disagree about what a bounce is. Defines `Get-BounceReport`, which returns
- * null for an item that isn't a bounce and a report row for one that is.
+ * disagree about what a bounce is. Defines `Get-Bounce`, which returns null for
+ * an item that isn't a bounce and a row describing one that is.
  *
  * The body is read only after a cheaper signal (class, sender, subject) has
  * matched — that ordering is what keeps a large-inbox scan affordable.
@@ -35,7 +34,7 @@ $ndrPrefix = ${psString(NDR_MESSAGE_CLASS_PREFIX)}
 $addressPattern = ${psString(BODY_ADDRESS_PATTERN)}
 $maxFailed = ${psInt(MAX_FAILED_RECIPIENTS)}
 $accountLower = $target.ToLower()
-function Get-BounceReport($item) {
+function Get-Bounce($item) {
     $class = 0
     try { $class = [int]$item.Class } catch {}
     if ($class -ne 43 -and $class -ne 46) { return $null }
@@ -81,92 +80,26 @@ function Get-BounceReport($item) {
 }
 
 /**
- * Scan an account's Inbox for bounce-backs and, unless dry-running, move each to
- * Deleted Items (recoverable).
+ * The bounce-backs in an account's Inbox and, when asked, its Deleted Items — so
+ * what bounced can still be measured after the bounces were cleaned away.
  *
- * Matched items are collected before the first Delete(): deleting shifts the
- * collection, and deleting mid-enumeration would skip items.
+ * An Inbox that can't be opened fails the call, rather than passing for one with
+ * no bounces in it. Deleted Items is an extra: a mailbox shared without it is
+ * read by its Inbox alone.
  */
-export async function cleanUndeliverableEmails(request: CleanUndeliverableRequest): Promise<CleanUndeliverableResult> {
-    const output = await runPowerShellJson(`${accountScript(request.account)}
-${NAMED_STORE_PS}
-${bounceClassifierScript()}
-$dryRun = ${psBool(request.dryRun)}
-$inbox = $store.GetDefaultFolder(${psInt(FolderId.Inbox)})
-${cutoffScript(request.daysBack)}
-${itemsSinceScript('inbox', 'ReceivedTime')}
-$reports = @()
-$matchedItems = @()
-$count = $filtered.Count
-for ($i = 1; $i -le $count; $i++) {
-    $item = $null
-    try { $item = $filtered.Item($i) } catch { continue }
-    if ($item -eq $null) { continue }
-    $received = $null
-    try { $received = $item.ReceivedTime } catch {}
-    if ($received -ne $null -and $received -lt $cutoff) { continue }
-    $report = Get-BounceReport $item
-    if ($report -eq $null) { continue }
-    $reports += $report
-    $matchedItems += $item
-}
-$deleted = 0
-$failed = @()
-if (-not $dryRun) {
-    foreach ($m in $matchedItems) {
-        $entryId = ''
-        $subject = ''
-        try { $entryId = [string]$m.EntryID } catch {}
-        try { $subject = [string]$m.Subject } catch {}
-        try { $m.Delete(); $deleted++ }
-        catch { ${itemFailurePs('$entryId')} }
-    }
-}
-ConvertTo-Json -Depth 4 -InputObject ([PSCustomObject]@{
-    deletedCount = $deleted
-    matched      = @($reports)
-    failed       = @($failed)
-})
-`, 'scan');
-    const e = record(output);
-    const matched = toArray(e.matched).map(row => {
-        const m = record(row);
-        return {
-            entryId: str(m.entryId),
-            subject: str(m.subject),
-            senderName: str(m.senderName),
-            senderEmail: str(m.senderEmail),
-            receivedTime: str(m.receivedTime),
-            matchedReason: str(m.matchedReason),
-            failedRecipients: strList(m.failedRecipients),
-        };
-    });
-    return {
-        account: request.account,
-        scannedDays: request.daysBack,
-        dryRun: request.dryRun,
-        matchedCount: matched.length,
-        deletedCount: num(e.deletedCount),
-        matched,
-        failed: itemFailures(e.failed),
-    };
-}
-
-/**
- * The deduplicated addresses bounce-backs report as failed, from the Inbox and,
- * optionally, Deleted Items — so it still works after the bounces were cleaned
- * away. Never deletes anything.
- */
-export async function collectBouncedRecipients(request: CollectBouncesRequest): Promise<string[]> {
-    const roles = request.includeDeletedItems ? [FolderId.Inbox, FolderId.DeletedItems] : [FolderId.Inbox];
+export async function listBounces(request: ListBouncesRequest): Promise<Bounce[]> {
+    const deletedItems = request.includeDeletedItems
+        ? `try { $scanFolders += $store.GetDefaultFolder(${psInt(FolderId.DeletedItems)}) } catch {}`
+        : '';
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}
 ${bounceClassifierScript()}
 ${cutoffScript(request.daysBack)}
-$found = [ordered]@{}
-foreach ($role in @(${roles.map(psInt).join(', ')})) {
-    $scanFolder = $null
-    try { $scanFolder = $store.GetDefaultFolder($role) } catch {}
+$scanFolders = @()
+$scanFolders += $store.GetDefaultFolder(${psInt(FolderId.Inbox)})
+${deletedItems}
+$bounces = @()
+foreach ($scanFolder in $scanFolders) {
     if ($scanFolder -eq $null) { continue }
     ${itemsSinceScript('scanFolder', 'ReceivedTime').trim()}
     $count = $filtered.Count
@@ -177,14 +110,24 @@ foreach ($role in @(${roles.map(psInt).join(', ')})) {
         $received = $null
         try { $received = $item.ReceivedTime } catch {}
         if ($received -ne $null -and $received -lt $cutoff) { continue }
-        $report = Get-BounceReport $item
-        if ($report -eq $null) { continue }
-        foreach ($address in $report.failedRecipients) { $found[$address] = $true }
+        $bounce = Get-Bounce $item
+        if ($bounce -ne $null) { $bounces += $bounce }
     }
 }
-ConvertTo-Json -Compress -InputObject @($found.Keys)
+ConvertTo-Json -Depth 4 -InputObject @($bounces)
 `, 'scan');
-    return strList(output);
+    return toArray(output).map(row => {
+        const e = record(row);
+        return {
+            entryId: str(e.entryId),
+            subject: str(e.subject),
+            senderName: str(e.senderName),
+            senderEmail: str(e.senderEmail),
+            receivedTime: str(e.receivedTime),
+            matchedReason: str(e.matchedReason),
+            failedRecipients: strList(e.failedRecipients),
+        };
+    });
 }
 
 /**

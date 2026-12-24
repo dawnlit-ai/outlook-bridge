@@ -1,9 +1,9 @@
 // Drafts: which ones belong to an account, and listing, sending or deleting them.
 import { psArray, psInt, runPowerShellJson } from './run';
 import { accountScript, DELIVERY_STORE_PS, stampPs } from './scripts';
-import { bool, itemFailurePs, itemFailures, num, record, str, strList, toArray } from './json';
+import { bool, ITEM_FAILURE_PS, itemFailures, num, record, str, strList, toArray } from './json';
 import { FolderId } from '../mail';
-import type { AccountRequest, EntryIdsRequest, ListDraftsRequest } from '../backend';
+import type { EntryIdsRequest, ListDraftsRequest } from '../backend';
 import type { DeleteDraftsResult, ItemFailure, ListDraftsResult, SendDraftsResult } from '../types';
 
 /**
@@ -67,7 +67,7 @@ function draftsScript(account: string): string {
 }
 
 /** The account's drafts, newest first. Bodies are previewed, never returned whole. */
-export async function listOutlookDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
+export async function listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
     const output = await runPowerShellJson(`${draftsScript(request.account)}
 $previewChars = ${psInt(request.previewChars)}
 $limit = ${psInt(request.limit)}
@@ -159,7 +159,7 @@ foreach ($id in ${psArray(request.entryIds)}) {
         $draft.${verb === 'send' ? 'Send' : 'Delete'}()
         $done++
     } catch {
-        ${itemFailurePs('$id')}
+        ${ITEM_FAILURE_PS}
     }
 }
 ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{ done = $done; failed = @($failed) })
@@ -175,47 +175,12 @@ export async function sendDrafts(request: EntryIdsRequest): Promise<SendDraftsRe
 }
 
 /**
- * Send every draft belonging to the account.
- *
- * The matching items are snapshotted before the first send: sending moves an
- * item out of Drafts, and sending during a live enumeration would skip every
- * other one.
- */
-export async function sendAllDrafts(request: AccountRequest): Promise<SendDraftsResult> {
-    const output = await runPowerShellJson(`${draftsScript(request.account)}
-$drafts = @()
-foreach ($entry in $scan) {
-    foreach ($it in $entry.folder.Items) {
-        if (Test-DraftMatches $it $entry.includeUnstamped) { $drafts += $it }
-    }
-}
-$sent = 0
-$failed = @()
-foreach ($draft in $drafts) {
-    $entryId = ''
-    $subject = ''
-    try { $entryId = [string]$draft.EntryID } catch {}
-    try { $subject = [string]$draft.Subject } catch {}
-    try {
-        $draft.Send()
-        $sent++
-    } catch {
-        ${itemFailurePs('$entryId')}
-    }
-}
-ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{ sent = $sent; failed = @($failed) })
-`, 'scan');
-    const e = record(output);
-    return { sent: num(e.sent), failed: itemFailures(e.failed) };
-}
-
-/**
  * Delete the named drafts. Outlook's Delete() moves an item to Deleted Items,
  * so a mistake stays recoverable. Without the proof that each is this
  * account's draft, this would be a general "delete any email by id" call,
  * which is not what it is for.
  */
-export async function deleteOutlookDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
+export async function deleteDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'delete');
     return { deleted: done, failed };
 }

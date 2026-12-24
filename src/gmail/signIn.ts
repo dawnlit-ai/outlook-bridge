@@ -4,7 +4,7 @@
 // computer. The app brings the Google Cloud client to sign in through, and keeps
 // what a sign-in gives wherever it keeps secrets; this package writes neither down.
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { AbortedError, GmailApiError, InvalidRequestError, PermissionDeniedError } from '../errors';
+import { hasCode, OutlookError } from '../errors';
 import { causeOf, type GmailAccess } from './client';
 import { listenForRedirect, type PendingRedirect } from './redirect';
 
@@ -83,24 +83,20 @@ export interface GmailSignIn extends GmailAccess {
     signOut(email: string): Promise<void>;
 }
 
-/** There's no usable sign-in for a mailbox: someone has to sign in to it again. */
-export class GmailSignInError extends PermissionDeniedError {
-}
-
 /** The client in the file Google gives for it, client_secret_….json. Throws what's wrong with one that can't be used. */
 export function parseGoogleClient(text: string, what = 'The file'): GoogleClient {
     let file: { web?: unknown; installed?: { client_id?: unknown; client_secret?: unknown } } | null;
     try {
         file = JSON.parse(text.replace(/^\uFEFF/, ''));
     } catch {
-        throw new InvalidRequestError(`${what} isn't a Google client's file: it isn't JSON.`);
+        throw new OutlookError('INVALID_REQUEST', `${what} isn't a Google client's file: it isn't JSON.`);
     }
     if (file?.web) {
-        throw new InvalidRequestError(`${what} is for a web application. Create a client of type "Desktop app" in Google Cloud and use its file.`);
+        throw new OutlookError('INVALID_REQUEST', `${what} is for a web application. Create a client of type "Desktop app" in Google Cloud and use its file.`);
     }
     const { client_id: id, client_secret: secret } = file?.installed ?? {};
     if (typeof id !== 'string' || !id.trim()) {
-        throw new InvalidRequestError(`${what} isn't a Google client's file: it has no client ID.`);
+        throw new OutlookError('INVALID_REQUEST', `${what} isn't a Google client's file: it has no client ID.`);
     }
     return { clientId: id.trim(), clientSecret: typeof secret === 'string' ? secret.trim() : '' };
 }
@@ -134,7 +130,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
 
     async function requireClient(): Promise<GoogleClient> {
         const client = await options.client();
-        if (!client) throw new InvalidRequestError(options.noClient ?? 'There is no Google client to sign in through yet.');
+        if (!client) throw new OutlookError('INVALID_REQUEST', options.noClient ?? 'There is no Google client to sign in through yet.');
         return client;
     }
 
@@ -163,12 +159,8 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                 signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
             });
         } catch (err) {
-            throw new GmailApiError({
-                status: 0,
-                reason: '',
-                request,
-                message: `Can't reach Google's sign-in: ${causeOf(err)}`,
-                cause: err,
+            throw new OutlookError('API_FAILED', `Can't reach Google's sign-in: ${causeOf(err)}`, {
+                status: 0, reason: '', request, cause: err,
             });
         }
         const body = await res.json().catch(() => ({})) as Partial<TokenResponse> & {
@@ -176,12 +168,11 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
             error_description?: string;
         };
         if (!res.ok || !body.access_token) {
-            throw new GmailApiError({
-                status: res.status,
-                reason: body.error ?? '',
-                request,
-                message: `Google's sign-in refused: ${body.error_description || body.error || `HTTP ${res.status}`}`,
-            });
+            throw new OutlookError(
+                'API_FAILED',
+                `Google's sign-in refused: ${body.error_description || body.error || `HTTP ${res.status}`}`,
+                { status: res.status, reason: body.error ?? '', request },
+            );
         }
         return body as TokenResponse;
     }
@@ -200,7 +191,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
         await store.remove(email);
     }
 
-    const cancelSignIn = (): void => pending?.cancel(new AbortedError('gmail', undefined, 'Sign-in cancelled.'));
+    const cancelSignIn = (): void => pending?.cancel(new OutlookError('ABORTED', 'Sign-in cancelled.', { runner: 'gmail' }));
 
     return {
         open: url => options.open(url),
@@ -210,7 +201,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
 
         async accessToken(email, rejected) {
             const record = await find(email);
-            if (!record) throw new GmailSignInError(`${email} isn't signed in to Google.`);
+            if (!record) throw new OutlookError('PERMISSION_DENIED', `${email} isn't signed in to Google.`);
             const mine = held.get(keyOf(email));
             if (mine && mine.signInId === record.id && mine.token !== rejected && mine.expiresAt - 60_000 > Date.now()) {
                 return mine.token;
@@ -221,10 +212,10 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                     refresh_token: record.refreshToken,
                 }));
             } catch (err) {
-                if (!(err instanceof GmailApiError) || err.reason !== 'invalid_grant') throw err;
+                if (!hasCode(err, 'API_FAILED') || err.reason !== 'invalid_grant') throw err;
                 // Revoked, six months unused, or the password changed: no use keeping it.
                 if ((await find(email))?.id === record.id) await signOut(email);
-                throw new GmailSignInError(`The Google sign-in for ${email} has lapsed. Sign in to it again.`);
+                throw new OutlookError('PERMISSION_DENIED', `The Google sign-in for ${email} has lapsed. Sign in to it again.`);
             }
         },
 
@@ -261,15 +252,15 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                     code_verifier: verifier,
                 });
                 const signedIn = emailIn(tokens.id_token);
-                if (!signedIn) throw new GmailSignInError("Google didn't say which mailbox was signed in to.");
+                if (!signedIn) throw new OutlookError('PERMISSION_DENIED', "Google didn't say which mailbox was signed in to.");
                 if (email && keyOf(signedIn) !== keyOf(email)) {
-                    throw new GmailSignInError(`You signed in to ${signedIn}, not ${email}. Try again and choose ${email}.`);
+                    throw new OutlookError('PERMISSION_DENIED', `You signed in to ${signedIn}, not ${email}. Try again and choose ${email}.`);
                 }
                 if (!tokens.scope?.split(' ').includes(GMAIL_SCOPE)) {
-                    throw new GmailSignInError(`Google didn't let the app use ${signedIn}'s email. Sign in again, and leave the box for Gmail ticked.`);
+                    throw new OutlookError('PERMISSION_DENIED', `Google didn't let the app use ${signedIn}'s email. Sign in again, and leave the box for Gmail ticked.`);
                 }
                 if (!tokens.refresh_token) {
-                    throw new GmailSignInError("Google's sign-in gave no refresh token, so the app couldn't stay signed in.");
+                    throw new OutlookError('PERMISSION_DENIED', "Google's sign-in gave no refresh token, so the app couldn't stay signed in.");
                 }
                 const record: GmailSignInRecord = {
                     id: randomUUID(),

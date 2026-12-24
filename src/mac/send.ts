@@ -11,12 +11,12 @@ import {
 } from './scripts';
 import { failureTag } from '../errors';
 import { parseRecipient } from '../shared/args';
-import type { Disposition, ReplyRequest, SendRequest } from '../backend';
-import type { ReplyEmailResult, SendEmailResult } from '../types';
+import type { ReplyRequest, SendRequest } from '../backend';
+import type { ComposeAs, ReplyEmailResult, SendEmailResult } from '../types';
 
 /**
  * What to do with a composed message. A filed draft leaves its id in
- * `filedDraftId` ("" for the other dispositions, or when it can't be told).
+ * `filedDraftId` ("" when it is sent or shown, or when it can't be told).
  * `bind` ties the message to the account it is sent from.
  *
  * A new outgoing message lands in Temporary Items, not Drafts — `open` only
@@ -39,18 +39,18 @@ import type { ReplyEmailResult, SendEmailResult } from '../types';
  * a sync — and then the subject tells them apart; a tie is left unnamed rather
  * than guessed, since a caller that keeps the id may later send by it.
  */
-function dispose(variable: string, disposition: Disposition, acct: MacAccount): {
+function dispose(variable: string, as: ComposeAs, acct: MacAccount): {
     prelude: string;
     bind: string;
     action: string;
 } {
     const bind = `    set account of ${variable} to targetAcct`;
-    switch (disposition) {
+    switch (as) {
         case 'send':
             return { prelude: '    set filedDraftId to ""', bind, action: `    send ${variable}` };
-        case 'display':
+        case 'window':
             return { prelude: '    set filedDraftId to ""', bind, action: `    open ${variable}` };
-        case 'save':
+        case 'draft':
             return {
                 prelude: `    set filedDraftId to ""
 ${rootFolderSnippet(acct, 'drafts', 'draftsFolder')}
@@ -164,11 +164,11 @@ ${openWindowSnippet('newMsg', '        ')}
     activate`;
 }
 
-/** Send, display or file a new email; a filed draft reports its id. */
-export async function sendOutlookEmail(request: SendRequest): Promise<SendEmailResult> {
+/** Send, show or file a new email; a filed draft reports its id. */
+export async function sendEmail(request: SendRequest): Promise<SendEmailResult> {
     const acct = await resolveMacAccount(request.account);
-    const anyMailbox = request.disposition === 'display' && request.allowOtherSender;
-    const { prelude, bind, action } = dispose('newMsg', request.disposition, acct);
+    const anyMailbox = request.as === 'window' && request.allowOtherSender;
+    const { prelude, bind, action } = dispose('newMsg', request.as, acct);
     const lines = [
         ...recipientLines('to', request.to),
         ...recipientLines('cc', request.cc),
@@ -177,7 +177,7 @@ export async function sendOutlookEmail(request: SendRequest): Promise<SendEmailR
     ];
     const raw = await runOsaScript(`
 tell application "Microsoft Outlook"
-${accountLookupSnippet(acct, request.disposition !== 'save' && !anyMailbox)}
+${accountLookupSnippet(acct, request.as !== 'draft' && !anyMailbox)}
 ${prelude}
     set newMsg to make new outgoing message with properties {subject:${asString(request.subject)}, content:${asString(request.htmlBody)}}
 ${lines.join('\n')}
@@ -196,12 +196,12 @@ end tell`, 'standard');
  * recipients as records, and the address is the half worth checking. A filed
  * draft is named by the id Drafts gained, as a new email's is.
  */
-export async function replyOutlookEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
+export async function replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult> {
     const id = macMessageId(request.email.entryId);
     const acct = await resolveMacAccount(request.account);
-    const { prelude, bind, action } = dispose('theReply', request.disposition, acct);
+    const { prelude, bind, action } = dispose('theReply', request.as, acct);
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
-${accountLookupSnippet(acct, request.disposition !== 'save')}
+${accountLookupSnippet(acct, request.as !== 'draft')}
 ${messageLookupSnippet(id)}
     set repliedTo to ""
     try

@@ -1,5 +1,4 @@
-// Bounce-backs: finding them, clearing them away, and mining them for the
-// addresses that failed.
+// Bounce-backs: finding them, and mining them for the addresses that failed.
 //
 // Windows classifies inside PowerShell, after Restrict has narrowed the set.
 // AppleScript has no Restrict, so a folder is indexed with bulk property reads
@@ -12,10 +11,7 @@ import {
     asString,
     boolField,
     field,
-    intField,
-    ITEM_FAILURE_ROW,
     runOsaScript,
-    splitBatch,
     splitFields,
     splitList,
     splitRecords,
@@ -29,8 +25,8 @@ import {
     rootFolderSnippet,
 } from './scripts';
 import { bounceReason, DSN_HEADER_MARKERS, failedRecipients } from '../shared/bounceRules';
-import type { CleanUndeliverableRequest, CollectBouncesRequest, SentGroupsRequest } from '../backend';
-import type { CleanUndeliverableResult, ItemFailure, SentRecipientGroup, UndeliverableEmail } from '../types';
+import type { ListBouncesRequest, SentGroupsRequest, SentRecipientGroup } from '../backend';
+import type { Bounce } from '../types';
 
 interface IndexedMessage {
     id: string;
@@ -147,7 +143,7 @@ end tell`, 'scan');
 }
 
 /** Classify an index, then fill each match's failed recipients from its body. */
-async function collectBounces(indexed: readonly IndexedMessage[], accountAddress: string): Promise<UndeliverableEmail[]> {
+async function collectBounces(indexed: readonly IndexedMessage[], accountAddress: string): Promise<Bounce[]> {
     const matched = indexed
         .map(message => ({ message, reason: bounceReason(message) }))
         .filter(entry => entry.reason !== '');
@@ -165,60 +161,17 @@ async function collectBounces(indexed: readonly IndexedMessage[], accountAddress
 }
 
 /**
- * Find bounce-backs in the Inbox and, unless dry-running, move each to Deleted
- * Items. The same three signals Windows uses apply, in the same order: a report
- * that declares itself one in its headers, then the sender fingerprint, then the
- * subject phrases.
+ * The bounce-backs in the Inbox and, when asked, Deleted Items. The same three
+ * signals Windows uses apply, in the same order: a report that declares itself
+ * one in its headers, then the sender fingerprint, then the subject phrases.
  */
-export async function cleanUndeliverableEmails(request: CleanUndeliverableRequest): Promise<CleanUndeliverableResult> {
-    const matched = await collectBounces(await indexFolder(request.account, 'inbox', request.daysBack), request.account);
-    let deletedCount = 0;
-    let failed: ItemFailure[] = [];
-    if (!request.dryRun && matched.length > 0) {
-        const batch = splitBatch(await runOsaScript(`tell application "Microsoft Outlook"
-    set deletedCount to 0
-    set out to ""
-    repeat with theId in ${asIdList(matched.map(m => m.entryId))}
-        set subj to ""
-        try
-${messageByIdSnippet('            ')}
-            if theMsg is missing value then error "message is no longer in the mailbox"
-            try
-                set subj to (subject of theMsg) as string
-            end try
-            delete theMsg
-            set deletedCount to deletedCount + 1
-        on error errText
-            set out to out & ${ITEM_FAILURE_ROW}
-        end try
-    end repeat
-    return ${asRow(['(deletedCount as string)'])} & out
-end tell`, 'scan'));
-        deletedCount = intField(batch.summary, 0);
-        failed = batch.failed;
-    }
-    return {
-        account: request.account,
-        scannedDays: request.daysBack,
-        dryRun: request.dryRun,
-        matchedCount: matched.length,
-        deletedCount,
-        matched,
-        failed,
-    };
-}
-
-/** The deduplicated addresses bounce-backs report as failed. Never deletes anything. */
-export async function collectBouncedRecipients(request: CollectBouncesRequest): Promise<string[]> {
+export async function listBounces(request: ListBouncesRequest): Promise<Bounce[]> {
     const terms = request.includeDeletedItems ? ['inbox', 'deleted items'] : ['inbox'];
-    const found = new Set<string>();
+    const bounces: Bounce[] = [];
     for (const term of terms) {
-        const bounces = await collectBounces(await indexFolder(request.account, term, request.daysBack), request.account);
-        for (const bounce of bounces) {
-            for (const address of bounce.failedRecipients) found.add(address);
-        }
+        bounces.push(...await collectBounces(await indexFolder(request.account, term, request.daysBack), request.account));
     }
-    return [...found];
+    return bounces;
 }
 
 /**

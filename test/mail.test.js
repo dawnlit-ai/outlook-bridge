@@ -6,7 +6,6 @@ const assert = require('node:assert/strict');
 
 const {
     folderOption,
-    hasReplyPrefix,
     MAILBOX_ROOT,
     mailFolderRef,
     REPLY_PREFIX,
@@ -97,11 +96,11 @@ test('REPLY_PREFIX recognizes replies and forwards across languages', () => {
     }
 });
 
-test('hasReplyPrefix: only a prefix at the start counts', () => {
-    assert.equal(hasReplyPrefix('  re : Rate request'), true);
-    assert.equal(hasReplyPrefix('[EXTERNAL] RE: Rate request'), false);
-    assert.equal(hasReplyPrefix('Rate request re: Savannah'), false);
-    assert.equal(hasReplyPrefix(''), false);
+test('REPLY_PREFIX counts only at the start', () => {
+    assert.equal(REPLY_PREFIX.test('  re : Rate request'), true);
+    assert.equal(REPLY_PREFIX.test('[EXTERNAL] RE: Rate request'), false);
+    assert.equal(REPLY_PREFIX.test('Rate request re: Savannah'), false);
+    assert.equal(REPLY_PREFIX.test(''), false);
 });
 
 test('threadSubject: strips every stacked prefix, in any language', () => {
@@ -120,36 +119,37 @@ test('threadSubject: collapses whitespace, keeps case and words that only start 
 test('splitQuotedOriginal: Outlook "-----Original Message-----"', () => {
     const r = splitQuotedOriginal('Our price is $850.\n\n-----Original Message-----\nFrom: us\nWhat is your price?');
     assert.equal(r.body, 'Our price is $850.');
-    assert.equal(r.separator, '-----Original Message-----');
-    assert.match(r.quoted, /What is your price\?/);
+    assert.match(r.quoted, /^-----Original Message-----[^]*What is your price\?$/);
 });
 
 test('splitQuotedOriginal: the "On … wrote:" line', () => {
     const r = splitQuotedOriginal('Confirmed.\nOn Tue, Jul 21, 2026 at 9:14 AM Jo Doe <j@x.com> wrote:\n> anything?');
     assert.equal(r.body, 'Confirmed.');
-    assert.equal(r.separator, 'On … wrote:');
+    assert.match(r.quoted, /^On Tue, .* wrote:\n> anything\?$/);
 });
 
 test('splitQuotedOriginal: a From:/Sent: header block', () => {
     const r = splitQuotedOriginal('Sounds good.\n\nFrom: someone@x.com\nSent: Monday\nTo: us');
     assert.equal(r.body, 'Sounds good.');
-    assert.equal(r.separator, 'From:/Sent: header block');
+    assert.match(r.quoted, /^From: someone@x\.com\n/);
+});
+
+test('splitQuotedOriginal: the rule Outlook draws above a quoted thread', () => {
+    const r = splitQuotedOriginal('Noted.\n\n________________________________\nFrom: us');
+    assert.deepEqual(r, {body: 'Noted.', quoted: '________________________________\nFrom: us'});
 });
 
 test('splitQuotedOriginal: a bare "From:" with no second header is not a separator', () => {
-    const r = splitQuotedOriginal('From: the yard, the price is $850.');
-    assert.equal(r.separator, '');
-    assert.equal(r.quoted, '');
+    const text = 'Good news.\nFrom: the yard, the price is $850.';
+    assert.deepEqual(splitQuotedOriginal(text), {body: text, quoted: ''});
 });
 
 test('splitQuotedOriginal: a bottom-posted reply is never split away', () => {
     const text = '-----Original Message-----\nFrom: us\nWhat is your price?\n\n$850.';
-    const r = splitQuotedOriginal(text);
-    assert.equal(r.body, text);
-    assert.equal(r.separator, '');
+    assert.deepEqual(splitQuotedOriginal(text), {body: text, quoted: ''});
 });
 
 test('splitQuotedOriginal: the EARLIEST separator wins, and CRLF splits like LF', () => {
-    assert.equal(splitQuotedOriginal('Answer.\n> quoted line\n-----Original Message-----\nolder').separator, '> quoted lines');
+    assert.match(splitQuotedOriginal('Answer.\n> quoted line\n-----Original Message-----\nolder').quoted, /^> quoted line\n/);
     assert.equal(splitQuotedOriginal('Answer.\r\n\r\n-----Original Message-----\r\nFrom: us').body, 'Answer.');
 });

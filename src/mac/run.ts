@@ -5,7 +5,7 @@
 import fs from 'fs';
 import { removeTempFile, type RunBudget, tempFile } from '../runtime';
 import { runScriptProcess } from '../shared/exec';
-import { InvalidRequestError } from '../errors';
+import { OutlookError } from '../errors';
 import { WORD_SECTION_ANCHOR } from '../shared/replyBody';
 import type { ItemFailure } from '../types';
 
@@ -79,7 +79,7 @@ export function asBool(value: boolean): string {
 /** A whole number for a script; anything else is refused before it becomes code. */
 export function asInt(value: number): string {
     if (!Number.isSafeInteger(value)) {
-        throw new InvalidRequestError(`Expected a whole number, got ${String(value)}.`);
+        throw new OutlookError('INVALID_REQUEST', `Expected a whole number, got ${String(value)}.`);
     }
     return String(value);
 }

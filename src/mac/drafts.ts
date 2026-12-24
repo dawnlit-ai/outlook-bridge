@@ -31,11 +31,11 @@ import {
     resolveMacAccount,
     rootFolderSnippet,
 } from './scripts';
-import type { AccountRequest, EntryIdsRequest, ListDraftsRequest } from '../backend';
+import type { EntryIdsRequest, ListDraftsRequest } from '../backend';
 import type { DeleteDraftsResult, ItemFailure, ListDraftsResult, SendDraftsResult } from '../types';
 
 /** The account's drafts, newest first. Bodies are previewed, never returned whole. */
-export async function listOutlookDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
+export async function listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
     const acct = await resolveMacAccount(request.account);
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
@@ -108,8 +108,8 @@ end tell`, 'standard');
 /**
  * Set `boundElsewhere` to whether `theMsg`, a message in the account's Drafts
  * folder, is set to send from some OTHER account. An unbound draft there is the
- * account's own. Listing, sending all and the per-id guard all apply this one
- * rule, as Windows' Test-DraftMatches is applied to all three.
+ * account's own. Listing and the per-id guard both apply this one rule, as
+ * Windows' Test-DraftMatches is applied to both.
  */
 function boundElsewhereSnippet(emailAccount: string, indent: string): string {
     return `${indent}set boundTo to ""
@@ -180,45 +180,7 @@ export async function sendDrafts(request: EntryIdsRequest): Promise<SendDraftsRe
  * Delete the named drafts. `delete` files an item in Deleted Items, so a
  * mistaken call stays recoverable.
  */
-export async function deleteOutlookDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
+export async function deleteDrafts(request: EntryIdsRequest): Promise<DeleteDraftsResult> {
     const { done, failed } = await actOnDrafts(request, 'delete');
     return { deleted: done, failed };
-}
-
-/**
- * Send every draft belonging to the account. The ids are snapshotted before the
- * first send: sending moves an item out of Drafts, and mutating the collection
- * mid-enumeration would skip every other one. A draft in the folder that is set
- * to send from another account is not this account's, so it is skipped, as on
- * Windows, rather than sent from that account.
- */
-export async function sendAllDrafts(request: AccountRequest): Promise<SendDraftsResult> {
-    const acct = await resolveMacAccount(request.account);
-    const raw = await runOsaScript(`tell application "Microsoft Outlook"
-${accountLookupSnippet(acct)}
-${rootFolderSnippet(acct, 'drafts', 'draftsFolder')}
-    set wanted to id of every message of draftsFolder
-    set sentCount to 0
-    set out to ""
-    repeat with theId in wanted
-        set subj to ""
-        try
-${messageByIdSnippet('            ')}
-            if theMsg is missing value then error "draft is no longer in the Drafts folder"
-${boundElsewhereSnippet(request.account, '            ')}
-            if not boundElsewhere then
-                try
-                    set subj to (subject of theMsg) as string
-                end try
-                send theMsg
-                set sentCount to sentCount + 1
-            end if
-        on error errText
-            set out to out & ${ITEM_FAILURE_ROW}
-        end try
-    end repeat
-    return ${asRow(['(sentCount as string)'])} & out
-end tell`, 'scan');
-    const { summary, failed } = splitBatch(raw);
-    return { sent: intField(summary, 0), failed };
 }
