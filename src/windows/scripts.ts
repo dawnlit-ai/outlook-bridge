@@ -8,7 +8,7 @@ import { psArray, psBool, psInt, psString } from './run';
 import { failureTag } from '../errors';
 import { MAILBOX_ROOT } from '../mail';
 import type { MailFolderRef } from '../backend';
-import type { EmailLocator } from '../types';
+import type { EmailRef } from '../types';
 
 /**
  * Open the MAPI session, binding `$outlook` and `$ns`.
@@ -97,7 +97,7 @@ $storeId = $store.StoreID
  * resolve; the bare lookup (default store) is the fallback for a caller holding
  * a stale StoreID or none.
  */
-export function itemLookupScript(email: EmailLocator): string {
+export function itemLookupScript(email: EmailRef): string {
     const byStore = email.storeId
         ? `try { $item = $ns.GetItemFromID($lookupId, ${psString(email.storeId)}) } catch { $item = $null }`
         : '';
@@ -125,6 +125,13 @@ try {
 } catch {}
 if (-not $senderSmtp) { try { $senderSmtp = [string]$item.SenderEmailAddress } catch {} }
 `;
+
+/**
+ * `$bodyRaw` as every listing prints it. Bodies cross the PowerShell boundary
+ * base64-encoded: they carry quotes, control characters and non-ASCII that would
+ * otherwise have to survive JSON escaping in two languages intact.
+ */
+export const BODY_B64_PS = '[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$bodyRaw))';
 
 /**
  * A date expression rendered as the timestamp every result carries: local time

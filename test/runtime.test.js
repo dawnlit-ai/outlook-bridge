@@ -17,8 +17,7 @@ const {
 test('outside a bridge, the defaults are in force', () => {
     const config = getConfig();
     assert.equal(config.timeoutMs, undefined, 'each operation uses its own budget until one is set');
-    assert.equal(config.maxBufferBytes, 8 * 1024 * 1024);
-    assert.equal(config.tempDir, os.tmpdir());
+    assert.equal(config.signal, undefined);
 });
 
 test('without a timeoutMs, each run gets its budget; with one, every run gets it', () => {
@@ -35,17 +34,10 @@ test('tempFile names are unique within the same millisecond', () => {
     assert.equal(names.size, 500);
 });
 
-test('tempFile honours a configured tempDir and carries the package prefix', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-test-'));
-    try {
-        withConfig({...getConfig(), tempDir: dir}, () => {
-            const file = tempFile('email-body', 'html');
-            assert.equal(path.dirname(file), dir);
-            assert.match(path.basename(file), /^outlook-bridge-email-body-.*\.html$/);
-        });
-    } finally {
-        fs.rmSync(dir, {recursive: true, force: true});
-    }
+test('tempFile carries the package prefix', () => {
+    const file = tempFile('email-body', 'html');
+    assert.equal(path.dirname(file), os.tmpdir());
+    assert.match(path.basename(file), /^outlook-bridge-email-body-.*\.html$/);
 });
 
 test('with no destination, each call gets a fresh private directory', () => {

@@ -9,17 +9,15 @@ import { OutlookError } from '../errors';
 import { saveEmailAttachments } from './attachments';
 import type { GmailAccess } from './client';
 import * as file from './file';
-import { listEmails, listInboxFolders, readEmailBody, searchInboxByFilter } from './read';
+import { listEmails, listFolders, readEmail, searchInbox } from './read';
 import * as send from './send';
-
-export type { GmailAccess } from './client';
 
 export function gmailBackend(access: GmailAccess): Backend {
     return {
         getAccounts: async () => [...await access.accounts()],
         listEmails: request => listEmails(access, request),
-        searchInboxByFilter: request => searchInboxByFilter(access, request),
-        readEmailBody: email => readEmailBody(access, email),
+        searchInbox: request => searchInbox(access, request),
+        readEmail: email => readEmail(access, email),
         // A browser can't be asked which email it is showing.
         readSelectedEmail: async () => {
             throw new OutlookError('NOT_IMPLEMENTED', 'readSelectedEmail is not available for a Gmail mailbox.');
@@ -27,7 +25,7 @@ export function gmailBackend(access: GmailAccess): Backend {
         openEmail: email => send.openEmail(access, email),
         sendEmail: request => send.sendEmail(access, request),
         replyToEmail: request => send.replyToEmail(access, request),
-        listInboxFolders: request => listInboxFolders(access, request),
+        listFolders: request => listFolders(access, request),
         moveEmails: request => file.moveEmails(access, request),
         deleteEmails: request => file.deleteEmails(access, request),
         listDrafts: request => send.listDrafts(access, request),

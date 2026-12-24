@@ -17,12 +17,7 @@ function distinctLowerCase(addresses: readonly string[]): string[] {
  * means anything — one colleague gone, or nobody reached at all — depends on
  * what else that same message went to.
  */
-export function buildBounceReport(
-    account: string,
-    scannedDays: number,
-    bounces: readonly Bounce[],
-    sent: readonly SentRecipientGroup[],
-): BounceReport {
+export function buildBounceReport(bounces: readonly Bounce[], sent: readonly SentRecipientGroup[]): BounceReport {
     const bounced = distinctLowerCase(bounces.flatMap(bounce => bounce.failedRecipients));
     const bouncedSet = new Set(bounced);
     const matched = new Set<string>();
@@ -45,8 +40,6 @@ export function buildBounceReport(
     }
 
     return {
-        account,
-        scannedDays,
         bouncedAddresses: bounced,
         sends,
         unmatchedAddresses: bounced.filter(address => !matched.has(address)).sort(),

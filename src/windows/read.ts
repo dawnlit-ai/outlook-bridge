@@ -3,6 +3,7 @@
 import { psArray, psBool, psInt, psString, runPowerShell, runPowerShellJson } from './run';
 import {
     accountScript,
+    BODY_B64_PS,
     cutoffScript,
     itemLookupScript,
     itemsSinceScript,
@@ -13,10 +14,10 @@ import {
     stampPs,
 } from './scripts';
 import { base64Text, record, str, toArray } from './json';
-import { FolderId, isOutgoingRoot, NON_INCOMING_ROOTS, REPLY_PREFIX_SOURCE, subjectGlobSource } from '../mail';
+import { FolderId, isOutgoingRoot, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
 import { failureTag } from '../errors';
 import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
-import type { EmailLocator } from '../types';
+import type { EmailRef } from '../types';
 
 /**
  * The COM property carrying each kind of folder's timestamp. Sent Items and
@@ -27,13 +28,6 @@ function dateProperty(rootId: number): string {
     if (rootId === FolderId.Drafts) return 'LastModificationTime';
     return isOutgoingRoot(rootId) ? 'SentOn' : 'ReceivedTime';
 }
-
-/**
- * Bodies cross the PowerShell boundary base64-encoded: they carry quotes,
- * control characters and non-ASCII that would otherwise have to survive JSON
- * escaping in two languages intact.
- */
-const BODY_B64_PS = `[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$bodyRaw))`;
 
 /**
  * The item's attachment file names as `$attachmentNames`, unnamed ones
@@ -70,7 +64,7 @@ ${cutoffScript(request.daysBack)}
 ${itemsSinceScript('scope', dateProp)}
 $filtered.Sort('[${dateProp}]', $true)
 $limit = ${psInt(request.limit)}
-$previewChars = ${psInt(request.previewChars)}
+$includeBody = ${psBool(request.includeBody)}
 $rows = @()
 $count = $filtered.Count
 for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
@@ -82,10 +76,7 @@ for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
     # Sorted newest first, so the first item older than the window ends it.
     if ($stamp -ne $null -and $stamp -lt $cutoff) { break }
     $bodyRaw = ''
-    if ($previewChars -gt 0) {
-        try { $bodyRaw = [string]$item.Body } catch {}
-        if ($bodyRaw.Length -gt $previewChars) { $bodyRaw = $bodyRaw.Substring(0, $previewChars) }
-    }
+    if ($includeBody) { try { $bodyRaw = [string]$item.Body } catch {} }
 ${ATTACHMENT_NAMES_PS}
     $who = ''
     $whoEmail = ''
@@ -147,7 +138,7 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([PSCustomObject]@{
 `;
 
 /** One email read whole, by id. */
-export async function readEmailBody(email: EmailLocator): Promise<RawEmail> {
+export async function readEmail(email: EmailRef): Promise<RawEmail> {
     const output = await runPowerShellJson(`${SESSION_PS}
 ${itemLookupScript(email)}
 $class = 0
@@ -171,8 +162,7 @@ ${WHOLE_EMAIL_PS}`, 'quick');
  * every subject is re-checked, so a store that can't run the query (IMAP stores
  * accept it and match nothing) returns the same set, only slower.
  */
-export async function searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]> {
-    const subjectFiltered = !!(request.subjectLike || request.subjectPattern || request.excludeReplies);
+export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
     // The server-side prefilter speaks DASL, whose `like` wildcards are % and _.
     // A literal % or _ in the glob is left as a wildcard there: that can only
     // widen the prefilter, and the exact test below narrows it again.
@@ -182,10 +172,6 @@ ${NAMED_STORE_PS}
 $inbox = $store.GetDefaultFolder(${psInt(FolderId.Inbox)})
 $subjectLike = ${psString(request.subjectLike ? subjectGlobSource(request.subjectLike) : '')}
 $subjectDasl = ${psString(subjectDasl)}
-$subjectPattern = ${psString(request.subjectPattern?.source ?? '')}
-$replyPattern = ${psString(request.excludeReplies ? REPLY_PREFIX_SOURCE : '')}
-$requireSubject = ${psBool(subjectFiltered)}
-$requireAttachment = ${psBool(request.requireAttachment)}
 $includeBody = ${psBool(request.includeBody)}
 ${cutoffScript(request.daysBack)}
 # Sent, Drafts, Deleted and Junk are siblings of the Inbox on an Exchange profile
@@ -198,7 +184,6 @@ foreach ($role in @(${NON_INCOMING_ROOTS.map(psInt).join(', ')})) {
         if ($roleFolder -ne $null) { $skipIds[[string]$roleFolder.EntryID] = $true }
     } catch {}
 }
-$skipNames = ${psArray(request.excludeFolders)}
 $onlyNames = ${psArray(request.includeFolders)}
 function Test-FolderNamed([string]$name, [string]$path, $list) {
     foreach ($entry in $list) {
@@ -206,10 +191,9 @@ function Test-FolderNamed([string]$name, [string]$path, $list) {
     }
     return $false
 }
-# Traversal and scanning are separate, and the two lists are not symmetric: an
-# excluded folder is never queued, so its subtree goes with it, while an
-# included one only marks a folder the walk reached anyway — the walk still
-# passes through folders nobody named to reach a nested one somebody did.
+# Traversal and scanning are separate: naming a folder only marks one the walk
+# reaches anyway, so it still passes through folders nobody named to reach a
+# nested one somebody did.
 $rootName = ''
 try { $rootName = [string]$inbox.Name } catch {}
 $rootPath = ''
@@ -225,7 +209,6 @@ while ($walked -lt $folders.Count) {
             try { $subName = [string]$sub.Name } catch {}
             $subPath = ''
             try { $subPath = [string]$sub.FolderPath } catch {}
-            if (Test-FolderNamed $subName $subPath $skipNames) { continue }
             [void]$folders.Add($sub)
             [void]$inScope.Add(($onlyNames.Count -eq 0) -or (Test-FolderNamed $subName $subPath $onlyNames))
         }
@@ -264,15 +247,11 @@ for ($fx = 0; $fx -lt $folders.Count; $fx++) {
         $seen[$entryId] = $true
         $subject = ''
         try { $subject = ([string]$item.Subject).Trim() } catch {}
-        if ($requireSubject -and -not $subject) { continue }
-        if ($subjectLike -and $subject -notmatch $subjectLike) { continue }
-        if ($subjectPattern -and $subject -notmatch $subjectPattern) { continue }
-        if ($replyPattern -and $subject -imatch $replyPattern) { continue }
+        if ($subjectLike -and (-not $subject -or $subject -notmatch $subjectLike)) { continue }
         $received = $null
         try { $received = $item.ReceivedTime } catch {}
         if ($received -ne $null -and $received -lt $cutoff) { continue }
 ${ATTACHMENT_NAMES_PS}
-        if ($requireAttachment -and $attachmentNames.Count -eq 0) { continue }
         $bodyRaw = ''
         if ($includeBody) { try { $bodyRaw = [string]$item.Body } catch {} }
 ${SENDER_SMTP_PS}
@@ -326,7 +305,7 @@ ${WHOLE_EMAIL_PS}`, 'quick');
  * before its mail was filed can stop resolving. That fails as NOT_FOUND rather
  * than guessing — the caller is the one who knows what the email was.
  */
-export async function openEmail(email: EmailLocator): Promise<void> {
+export async function openEmail(email: EmailRef): Promise<void> {
     await runPowerShell(`${SESSION_PS}
 ${itemLookupScript(email)}
 $item.Display()

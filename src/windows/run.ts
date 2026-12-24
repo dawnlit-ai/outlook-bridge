@@ -7,7 +7,7 @@
 import fs from 'fs';
 import { OutlookError, unsupportedPlatform } from '../errors';
 import { removeTempFile, type RunBudget, tempFile } from '../runtime';
-import { type ProcessOutput, runScriptProcess } from '../shared/exec';
+import { runScriptProcess } from '../shared/exec';
 
 const RUNNER = 'powershell' as const;
 
@@ -113,7 +113,7 @@ function parseFailure(stderr: string): { message: string; line?: number } {
     return { message: stderr.trim() };
 }
 
-async function execute(body: string, budget: RunBudget): Promise<ProcessOutput & { script: string }> {
+async function execute(body: string, budget: RunBudget): Promise<{ stdout: string; script: string }> {
     requireWindows();
     const script = buildScript(body);
     // Always from a file, never `-Command`: a file has no command-line length
@@ -123,7 +123,7 @@ async function execute(body: string, budget: RunBudget): Promise<ProcessOutput &
     const file = tempFile('script', 'ps1');
     fs.writeFileSync(file, '\uFEFF' + script, 'utf8');
     try {
-        const { stdout, durationMs } = await runScriptProcess({
+        const stdout = await runScriptProcess({
             runner: RUNNER,
             command: 'powershell.exe',
             args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
@@ -131,7 +131,7 @@ async function execute(body: string, budget: RunBudget): Promise<ProcessOutput &
             budget,
             parseFailure,
         });
-        return { stdout, script, durationMs };
+        return { stdout, script };
     } finally {
         removeTempFile(file);
     }
@@ -148,7 +148,7 @@ export async function runPowerShell(body: string, budget: RunBudget): Promise<st
  * the script, never a bare SyntaxError.
  */
 export async function runPowerShellJson(body: string, budget: RunBudget): Promise<unknown> {
-    const { stdout, script, durationMs } = await execute(body, budget);
+    const { stdout, script } = await execute(body, budget);
     const output = stdout.trim();
     if (output === '' || output === 'null') return null;
     try {
@@ -157,7 +157,7 @@ export async function runPowerShellJson(body: string, budget: RunBudget): Promis
         throw new OutlookError(
             'SCRIPT_FAILED',
             `PowerShell printed output that is not valid JSON: ${output.slice(0, 200)}`,
-            { runner: RUNNER, script, stderr: '', durationMs, cause: error },
+            { script, stderr: '', cause: error },
         );
     }
 }
@@ -167,7 +167,7 @@ export async function runPowerShellJson(body: string, budget: RunBudget): Promis
  *
  * Large HTML — an email body, a Word-sized template — goes through a file rather
  * than the script itself, where it would have to be escaped and would bloat
- * every error and debug event that carries the script.
+ * every error that carries the script.
  */
 export function scriptInput(kind: string, contents: string): { path: string; cleanup(): void } {
     const file = tempFile(kind, 'html');

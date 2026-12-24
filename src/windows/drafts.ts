@@ -1,10 +1,10 @@
 // Drafts: which ones belong to an account, and listing, sending or deleting them.
-import { psArray, psInt, runPowerShellJson } from './run';
-import { accountScript, DELIVERY_STORE_PS, stampPs } from './scripts';
-import { bool, ITEM_FAILURE_PS, itemFailures, num, record, str, strList, toArray } from './json';
+import { psArray, psBool, psInt, runPowerShellJson } from './run';
+import { accountScript, BODY_B64_PS, DELIVERY_STORE_PS, stampPs } from './scripts';
+import { base64Text, bool, ITEM_FAILURE_PS, itemFailures, num, record, str, strList, toArray } from './json';
 import { FolderId } from '../mail';
-import type { EntryIdsRequest, ListDraftsRequest } from '../backend';
-import type { DeleteDraftsResult, ItemFailure, ListDraftsResult, SendDraftsResult } from '../types';
+import type { EntryIdsRequest, ListDraftsRequest, RawDraft } from '../backend';
+import type { DeleteDraftsResult, ItemFailure, SendDraftsResult } from '../types';
 
 /**
  * Resolve the Drafts folders belonging to one account into `$scan`, and define
@@ -66,17 +66,14 @@ function draftsScript(account: string): string {
     return accountScript(account) + DELIVERY_STORE_PS + DRAFTS_SCAN_PS;
 }
 
-/** The account's drafts, newest first. Bodies are previewed, never returned whole. */
-export async function listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
+/** The account's drafts, newest first. */
+export async function listDrafts(request: ListDraftsRequest): Promise<RawDraft[]> {
     const output = await runPowerShellJson(`${draftsScript(request.account)}
-$previewChars = ${psInt(request.previewChars)}
-$limit = ${psInt(request.limit)}
+$includeBody = ${psBool(request.includeBody)}
 $rows = @()
-$folderPaths = @()
 foreach ($entry in $scan) {
     $folderPath = ''
     try { $folderPath = [string]$entry.folder.FolderPath } catch {}
-    $folderPaths += $folderPath
     foreach ($it in $entry.folder.Items) {
         if (-not (Test-DraftMatches $it $entry.includeUnstamped)) { continue }
         $addresses = @()
@@ -89,11 +86,8 @@ foreach ($entry in $scan) {
                 if ($address) { $addresses += $address }
             }
         } catch {}
-        $preview = ''
-        if ($previewChars -gt 0) {
-            try { $preview = ([string]$it.Body -replace '\\s+', ' ').Trim() } catch {}
-            if ($preview.Length -gt $previewChars) { $preview = $preview.Substring(0, $previewChars) }
-        }
+        $bodyRaw = ''
+        if ($includeBody) { try { $bodyRaw = [string]$it.Body } catch {} }
         $modified = ''
         try { $modified = ${stampPs('$it.LastModificationTime')} } catch {}
         $hasAttachments = $false
@@ -103,44 +97,28 @@ foreach ($entry in $scan) {
             subject        = [string]$it.Subject
             to             = [string]$it.To
             toEmails       = @($addresses)
-            bodyPreview    = $preview
+            body           = ${BODY_B64_PS}
             hasAttachments = $hasAttachments
             lastModified   = $modified
             folderPath     = $folderPath
         }
     }
 }
-$sorted = @($rows | Sort-Object -Property lastModified -Descending)
-$total = $sorted.Count
-if ($total -gt $limit) { $sorted = @($sorted[0..($limit - 1)]) }
-ConvertTo-Json -Depth 4 -InputObject ([PSCustomObject]@{
-    account        = $target
-    foldersScanned = @($folderPaths)
-    count          = $total
-    truncated      = ($total -gt $limit)
-    drafts         = @($sorted)
-})
+ConvertTo-Json -Depth 4 -InputObject @($rows | Sort-Object -Property lastModified -Descending)
 `, 'scan');
-    const e = record(output);
-    return {
-        account: str(e.account) || request.account,
-        foldersScanned: toArray(e.foldersScanned).map(str),
-        count: num(e.count),
-        truncated: bool(e.truncated),
-        drafts: toArray(e.drafts).map(row => {
-            const d = record(row);
-            return {
-                entryId: str(d.entryId),
-                subject: str(d.subject),
-                to: str(d.to),
-                toEmails: strList(d.toEmails),
-                bodyPreview: str(d.bodyPreview),
-                hasAttachments: bool(d.hasAttachments),
-                lastModified: str(d.lastModified),
-                folderPath: str(d.folderPath),
-            };
-        }),
-    };
+    return toArray(output).slice(0, request.limit).map(row => {
+        const d = record(row);
+        return {
+            entryId: str(d.entryId),
+            subject: str(d.subject),
+            to: str(d.to),
+            toEmails: strList(d.toEmails),
+            body: base64Text(d.body),
+            hasAttachments: bool(d.hasAttachments),
+            lastModified: str(d.lastModified),
+            folderPath: str(d.folderPath),
+        };
+    });
 }
 
 /** Run `verb` over the named drafts of the account, each proved to be its own first. */

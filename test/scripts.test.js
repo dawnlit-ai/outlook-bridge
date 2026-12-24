@@ -58,7 +58,7 @@ test('a missing account fails with a tag the classifier reads as ACCOUNT_NOT_FOU
     const thrown = /throw "([^"]*)"/.exec(accountScript('nobody@example.com'))[1].replace('$target', 'nobody@example.com');
     const error = errorFromTaggedMessage(thrown);
     assert.equal(error.code, 'ACCOUNT_NOT_FOUND');
-    assert.equal(error.account, 'nobody@example.com');
+    assert.match(error.message, /nobody@example\.com/);
 });
 
 test('caller text only ever appears in a single-quoted literal', () => {
@@ -81,16 +81,14 @@ async function windowsScript(operation) {
 }
 
 test('a Windows delete refuses an id that resolved outside the account, before anything is deleted', async () => {
-    const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB'], {allowProtected: true}));
+    const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB']));
     const guard = script.indexOf('if (-not (Test-InAccountStore $parent)) { throw');
     assert.ok(guard > 0, 'the store check is applied to each item');
-    assert.ok(guard < script.indexOf('$it.Delete()'), 'and before the delete, even with allowProtected');
+    assert.ok(guard < script.indexOf('$it.Delete()'), 'and before the delete');
 });
 
-test('a Windows delete refuses received and sent mail by name of its folder, and a dry run deletes nothing', async () => {
+test('a Windows dry run deletes nothing', async () => {
     const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB'], {dryRun: true}));
-    const refusal = script.indexOf('if ((Test-UnderProtectedFolder $parent) -and -not $allowProtected) { throw "received or sent mail, in $folderPath - pass allowProtected');
-    assert.ok(refusal > 0 && refusal < script.indexOf('$it.Delete()'));
     assert.match(script, /\$dryRun = \$true/);
     assert.match(script, /if \(-not \$dryRun\) \{ \$it\.Delete\(\) \}/);
 });
@@ -237,8 +235,7 @@ test('the batch lookup, body and ownership snippets compile', macOnly, () => {
 ${macScripts.accountRootIdSnippet(acct)}
 ${macScripts.messageByIdSnippet('    ')}
 ${macScripts.bodyTextSnippet('    ')}
-${macScripts.bodyTextSnippet('    ', 200)}
-${macScripts.bodyTextSnippet('    ', 0)}
+${macScripts.bodyTextSnippet('    ', false)}
     set theFolder to folder of theMsg
 ${macScripts.folderChainSnippet('    ')}
 ${macScripts.ownMailGuardSnippet(acct.emailAccount, 'delete', '    ')}`);
@@ -246,11 +243,9 @@ ${macScripts.ownMailGuardSnippet(acct.emailAccount, 'delete', '    ')}`);
     }
 });
 
-test('a body is read whole, cut to a preview, or not at all', () => {
-    assert.doesNotMatch(macScripts.bodyTextSnippet('', 0), /plain text content/, 'a preview of 0 never reads the body');
-    assert.match(macScripts.bodyTextSnippet('', 300), /if \(length of bodyText\) > 300 then set bodyText to text 1 thru 300 of bodyText/);
+test('a body is read whole or not at all', () => {
+    assert.doesNotMatch(macScripts.bodyTextSnippet('', false), /plain text content/);
     assert.match(macScripts.bodyTextSnippet(''), /set bodyText to \(plain text content of theMsg\) as string/);
-    assert.doesNotMatch(macScripts.bodyTextSnippet(''), /text 1 thru/, 'no cap asked for, none applied');
 });
 
 test('a folder scope compiles for every root, walked and created', macOnly, () => {

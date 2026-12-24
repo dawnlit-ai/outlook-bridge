@@ -5,43 +5,27 @@
 // The way in: a bridge to this machine's Outlook, or one to Gmail mailboxes.
 // Every operation is a method of the bridge (see `OutlookBridge`).
 export { createGmailBridge, createOutlookBridge } from './bridge';
-export type { OutlookBridgeInstance } from './bridge';
-export type { GmailAccess } from './gmail';
-export type { BridgeDebugEvent, BridgeOptions, ResolvedConfig } from './runtime';
+export type { GmailBridge } from './bridge';
+export type { BridgeOptions } from './runtime';
 
-// Signing in to Google for the Gmail mailboxes, from a desktop app.
-export { createGmailSignIn, parseGoogleClient } from './gmail/signIn';
-export type {
-    GmailSignIn,
-    GmailSignInOptions,
-    GmailSignInRecord,
-    GmailSignInStore,
-    GoogleClient,
-} from './gmail/signIn';
+// What a Gmail bridge signs in through, and where the app keeps its sign-ins.
+export { parseGoogleClient } from './gmail/signIn';
+export type { GmailOptions, GmailSignInRecord, GmailSignInStore, GoogleClient } from './gmail/signIn';
 
 // Failures carry a stable `code`; the messages beside them are not an API.
 export { OutlookError } from './errors';
-export type { NotFoundKind, OutlookErrorCode, ScriptRunner } from './errors';
+export type { NotFoundKind, OutlookErrorCode } from './errors';
 
 // Filling in the HTML of a template, with no mailbox involved.
-export {
-    composeTemplateBody,
-    findTokens,
-    findUnfilledTokens,
-    removeTokenLine,
-    replaceToken,
-} from './templateBody';
-export type { ComposeOptions } from './templateBody';
+export { findTokens, findUnfilledTokens, removeTokenLine, replaceToken } from './templateBody';
 
 export type {
     OutlookBridge,
-    EmailLocator,
     EmailRef,
     Email,
     ListEmailsOptions,
-    InboxSearchFilter,
+    SearchInboxOptions,
     EmailDescription,
-    LocateEmailOptions,
     Recipients,
     ComposeAs,
     ComposeParams,
@@ -51,7 +35,7 @@ export type {
     ReplyEmailResult,
     ItemFailure,
     ListFoldersOptions,
-    InboxFolderInfo,
+    MailFolder,
     MoveEmailsOptions,
     MoveEmailsResult,
     MovedEmail,
@@ -59,15 +43,13 @@ export type {
     DeleteEmailsResult,
     DeletedEmail,
     ListDraftsOptions,
-    ListDraftsResult,
     OutlookDraft,
     SendDraftsResult,
     DeleteDraftsResult,
     SaveAttachmentOptions,
     SavedAttachment,
-    ListBouncesOptions,
+    BounceOptions,
     Bounce,
-    BounceReportOptions,
     BounceReport,
     BouncedSend,
     ReadTemplatesOptions,

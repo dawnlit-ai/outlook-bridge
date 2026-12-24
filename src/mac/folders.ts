@@ -30,8 +30,8 @@ import {
     rootFolderSnippet,
 } from './scripts';
 import { MAILBOX_ROOT } from '../mail';
-import type { ListFoldersRequest, MoveRequest } from '../backend';
-import type { InboxFolderInfo, MoveEmailsResult } from '../types';
+import { FOLDER_DEPTH, type ListFoldersRequest, type MoveRequest } from '../backend';
+import type { MailFolder, MoveEmailsResult } from '../types';
 
 /**
  * The folders under an account's Inbox, or from the top of its mailbox (its
@@ -40,7 +40,7 @@ import type { InboxFolderInfo, MoveEmailsResult } from '../types';
  * assembled into a folder path in TypeScript, rather than pushed through two
  * layers of backslash escaping.
  */
-export async function listInboxFolders(request: ListFoldersRequest): Promise<InboxFolderInfo[]> {
+export async function listFolders(request: ListFoldersRequest): Promise<MailFolder[]> {
     const top = request.from === 'mailbox';
     const acct = await resolveMacAccount(request.account);
     const raw = await runOsaScript(`on walkFolders(theFolder, level, maxLevel, prefix)
@@ -72,7 +72,7 @@ tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
 ${rootFolderSnippet(acct, top ? MAC_ROOT_TERMS[MAILBOX_ROOT] : 'inbox', 'inb')}
 end tell
-return my walkFolders(inb, 1, ${asInt(request.maxDepth)}, "")`, 'standard');
+return my walkFolders(inb, 1, ${asInt(FOLDER_DEPTH)}, "")`, 'standard');
     return splitRecords(raw).map(record => {
         const parts = splitFields(record);
         const segments = splitList(field(parts, 1));
@@ -262,7 +262,7 @@ end leaveMoveDialog
 export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const folderPath = macRefPath(request.account, request.folder);
     const { valid, invalid } = partitionMessageIds(request.entryIds);
-    if (valid.length === 0) return { folderPath, folderCreated: false, moved: 0, movedEmails: [], failed: invalid };
+    if (valid.length === 0) return { folderPath, folderCreated: false, movedEmails: [], failed: invalid };
     const acct = await resolveMacAccount(request.account);
     const raw = await runOsaScript(`${MOVE_DIALOG_HANDLER}
 tell application "Microsoft Outlook"
@@ -277,7 +277,6 @@ ${folderChainSnippet('    ')}
     repeat with i from (count of chainNames) to 2 by -1
         set scopeLabel to scopeLabel & "/" & (item i of chainNames)
     end repeat
-    set movedCount to 0
     set movedIds to {}
     set out to ""
     repeat with theId in ${asIdList(valid)}
@@ -330,20 +329,18 @@ ${ownMailGuardSnippet(request.account, 'move', '            ')}
                     if (count of sameSubject) is 1 then set newId to (item 1 of sameSubject) as string
                 end if
             end if
-            set movedCount to movedCount + 1
             set end of movedIds to ((contents of theId) as string) & ":" & newId
         on error errText
             set out to out & ${ITEM_FAILURE_ROW}
         end try
     end repeat
-    return ${asRow(['(movedCount as string)', '(scopeCreated as string)', `(my joinList(movedIds, ${AS_LIST_SEP}))`])} & out
+    return ${asRow(['(scopeCreated as string)', `(my joinList(movedIds, ${AS_LIST_SEP}))`])} & out
 end tell`, 'scan');
     const { summary, failed } = splitBatch(raw);
     return {
         folderPath,
-        folderCreated: boolField(summary, 1),
-        moved: intField(summary, 0),
-        movedEmails: splitList(field(summary, 2)).map(pair => {
+        folderCreated: boolField(summary, 0),
+        movedEmails: splitList(field(summary, 1)).map(pair => {
             const at = pair.indexOf(':');
             return { entryId: pair.slice(0, at), newEntryId: pair.slice(at + 1) };
         }),

@@ -50,7 +50,7 @@ test('a tagged script message becomes an error with that code, the tag removed',
 
     const account = errorFromTaggedMessage(`${failureTag('ACCOUNT_NOT_FOUND')}Account 'o'brien@x.com' not found in this Outlook profile.`);
     assert.equal(account.code, 'ACCOUNT_NOT_FOUND');
-    assert.equal(account.account, "o'brien@x.com");
+    assert.match(account.message, /^Account 'o'brien@x\.com' not found/);
 
     const invalid = errorFromTaggedMessage(`${failureTag('INVALID_REQUEST')}Mailbox can't send.`);
     assert.equal(invalid.code, 'INVALID_REQUEST');
@@ -68,7 +68,6 @@ test('classifyRunFailure turns a tagged failure into its code', () => {
         script: 's',
         stderr: 'noise',
         message: `${failureTag('NOT_FOUND', 'email')}No email found for entry id 'x'.`,
-        durationMs: 5,
         nodeError: Object.assign(new Error('Command failed'), {code: 1}),
     });
     assert.equal(error.code, 'NOT_FOUND');
@@ -80,11 +79,9 @@ test('classifyRunFailure falls back to SCRIPT_FAILED, keeping the script and lin
         runner: 'osascript',
         script: 'tell app',
         stderr: 'Microsoft Outlook got an error: -1728',
-        durationMs: 5,
         line: 3,
     });
     assert.equal(error.code, 'SCRIPT_FAILED');
-    assert.equal(error.runner, 'osascript');
     assert.equal(error.script, 'tell app');
     assert.equal(error.line, 3);
 });
@@ -96,7 +93,6 @@ test('an aborted run is ABORTED even though it was killed like a timeout', () =>
         runner: 'powershell',
         script: 's',
         stderr: '',
-        durationMs: 5,
         nodeError: Object.assign(new Error('aborted'), {killed: true}),
         timeoutMs: 1000,
         signal: controller.signal,
@@ -109,29 +105,26 @@ test('a killed run with no abort is a TIMEOUT carrying its budget', () => {
         runner: 'powershell',
         script: 's',
         stderr: '',
-        durationMs: 1000,
         nodeError: Object.assign(new Error('killed'), {killed: true}),
         timeoutMs: 1000,
     });
     assert.equal(error.code, 'TIMEOUT');
-    assert.equal(error.timeoutMs, 1000);
+    assert.match(error.message, /1000ms/);
 });
 
-test('an output overflow is OUTPUT_TOO_LARGE, not a timeout or a script failure', () => {
+test('an output overflow is not taken for a timeout', () => {
     const error = classifyRunFailure({
         runner: 'powershell',
         script: 's',
         stderr: '',
-        durationMs: 10,
         nodeError: Object.assign(new RangeError('stdout maxBuffer length exceeded'), {
             code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
             killed: true
         }),
         timeoutMs: 1000,
-        maxBufferBytes: 1024,
     });
-    assert.equal(error.code, 'OUTPUT_TOO_LARGE');
-    assert.match(error.message, /maxBufferBytes \(1024\)/);
+    assert.equal(error.code, 'SCRIPT_FAILED');
+    assert.match(error.message, /Narrow the request/);
 });
 
 test('a kill outranks a tagged message, which may be partial', () => {
@@ -140,7 +133,6 @@ test('a kill outranks a tagged message, which may be partial', () => {
         script: 's',
         stderr: '',
         message: `${failureTag('ACCOUNT_NOT_FOUND')}Account 'x' not found`,
-        durationMs: 1000,
         nodeError: Object.assign(new Error('killed'), {killed: true}),
         timeoutMs: 1000,
     });
@@ -152,7 +144,6 @@ test('an AbortError from node is recognised without the signal', () => {
         runner: 'osascript',
         script: 's',
         stderr: '',
-        durationMs: 5,
         nodeError: Object.assign(new Error('The operation was aborted'), {name: 'AbortError'}),
     });
     assert.equal(error.code, 'ABORTED');

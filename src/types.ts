@@ -5,20 +5,20 @@
 //  - Timestamps are local time as 'yyyy-MM-dd HH:mm', which sorts correctly as
 //    a plain string and is what both platforms can produce without a timezone
 //    table.
-//  - Ids are platform-specific (see EmailLocator). Don't persist one and look it
+//  - Ids are platform-specific (see EmailRef). Don't persist one and look it
 //    up on the other platform.
 //  - An operation on several items doesn't throw for one bad item: it reports
 //    each in `failed`, a list of ItemFailure, beside what it did.
 
+import type { BridgeOptions } from './runtime';
+
 // ── Identifying an email ─────────────────────────────────────────────────
 /**
- * Where an email lives, as a listing reported it.
- *
- * An `Email` carries both fields, so one can be passed straight back in
- * wherever an `EmailRef` is accepted — which is also the reliable way to keep
- * the two ids from different emails apart.
+ * An email to act on: the `Email` itself, or anything else carrying its two ids.
+ * Passing the email back is also the reliable way to keep the ids of different
+ * emails apart.
  */
-export interface EmailLocator {
+export interface EmailRef {
     /** Windows: the MAPI EntryID. macOS: Outlook for Mac's integer message id. */
     readonly entryId: string;
     /**
@@ -29,12 +29,9 @@ export interface EmailLocator {
     readonly storeId?: string;
 }
 
-/** An email to act on: its entry id alone, or anything carrying a locator. */
-export type EmailRef = string | EmailLocator;
-
 // ── Reading ──────────────────────────────────────────────────────────────
 /** An email, whichever operation it came from. */
-export interface Email extends EmailLocator {
+export interface Email extends EmailRef {
     entryId: string;
     storeId: string;
     /**
@@ -62,11 +59,10 @@ export interface Email extends EmailLocator {
     attachmentNames: string[];
     /**
      * The sender's own text, as plain text: everything above the thread it
-     * quotes. A listing reads only as much of an email as it is asked to, so
-     * there it can be cut short, or ''.
+     * quotes. Always whole, or '' from a listing made without `includeBody`.
      */
     body: string;
-    /** The quoted thread below it; '' when there is none in what was read. */
+    /** The quoted thread below it; '' when there is none. */
     quoted: string;
 }
 
@@ -83,11 +79,11 @@ export interface ListEmailsOptions {
     daysBack?: number;
     /** Newest-first cap on emails. Default 50. */
     limit?: number;
-    /** Characters of plain text to read of each email. Default 600; 0 skips reading bodies. */
-    previewChars?: number;
+    /** Read each email's text. Default true; false is lighter when only the rest is needed. */
+    includeBody?: boolean;
 }
 
-export interface InboxSearchFilter {
+export interface SearchInboxOptions {
     /** Only mail from the last this-many days. Default 60 — a scan has no
      *  unbounded mode; ask for 365 to reach back a year. */
     daysBack?: number;
@@ -95,31 +91,14 @@ export interface InboxSearchFilter {
      *  case-insensitive, e.g. '*invoice*'. */
     subjectLike?: string;
     /**
-     * Regular expression tested against each subject, case-insensitively
-     * whatever the RegExp's own flags; on macOS a `u` or `v` flag is kept,
-     * since it decides how the pattern parses. On Windows the pattern runs in
-     * .NET's regex engine, so keep to syntax JavaScript and .NET share.
-     */
-    subjectPattern?: RegExp;
-    /** Drop subjects carrying a reply or forward prefix (RE:, FW:, AW:, 回复:, …). */
-    excludeReplies?: boolean;
-    /** Only return mail with at least one attachment. */
-    requireAttachment?: boolean;
-    /**
-     * Folders under the Inbox to leave out, by full folder path or bare name,
-     * case-insensitively. An excluded folder takes its whole subtree with it.
-     * Sent, Drafts, Deleted, Junk and the Outbox are always skipped, even where
-     * the profile nests them under the Inbox. macOS matches the leaf name only.
-     */
-    excludeFolders?: readonly string[];
-    /**
-     * Scan only these folders, given the same way. Matched exactly: naming a
-     * folder does not bring its children, and the Inbox root is included only
-     * when named. Exclusion wins where the two overlap.
+     * Scan only these folders, by full folder path or bare name,
+     * case-insensitively. Matched exactly: naming a folder does not bring its
+     * children, and the Inbox root is included only when named. macOS matches the
+     * leaf name only. Sent, Drafts, Deleted, Junk and the Outbox are never
+     * scanned, even where the profile nests them under the Inbox.
      */
     includeFolders?: readonly string[];
-    /** Read each match's text. Default true; false makes a scan much lighter
-     *  when only the metadata is needed. */
+    /** Read each match's text. Default true; false makes a scan much lighter. */
     includeBody?: boolean;
 }
 
@@ -149,11 +128,6 @@ export interface EmailDescription {
      * Only decides which mailbox is searched first.
      */
     folderPath?: string;
-}
-
-export interface LocateEmailOptions {
-    /** How far back to search when the description has no receivedTime. Default 60. */
-    daysBack?: number;
 }
 
 // ── Sending and replying ─────────────────────────────────────────────────
@@ -269,8 +243,6 @@ export interface ItemFailure {
 
 // ── Folders ──────────────────────────────────────────────────────────────
 export interface ListFoldersOptions {
-    /** How many levels below where the listing starts to list, 1–10. Default 2. */
-    maxDepth?: number;
     /**
      * Where the listing starts: `inbox` (the default) lists the folders under the
      * Inbox; `mailbox` lists the mail folders at the top of the mailbox, the Inbox
@@ -280,7 +252,7 @@ export interface ListFoldersOptions {
     from?: 'inbox' | 'mailbox';
 }
 
-export interface InboxFolderInfo {
+export interface MailFolder {
     name: string;
     /** Outlook folder path, e.g. `\\mailbox\Inbox\Invoices`. */
     folderPath: string;
@@ -308,16 +280,13 @@ export interface MovedEmail {
 export interface MoveEmailsResult {
     folderPath: string;
     folderCreated: boolean;
-    moved: number;
-    /** Each email counted in `moved`, with its new id. One already in the folder keeps its id. */
+    /** Each email filed, with its new id. One already in the folder keeps its id. */
     movedEmails: MovedEmail[];
     failed: ItemFailure[];
 }
 
 // ── Deleting mail ────────────────────────────────────────────────────────
 export interface DeleteEmailsOptions {
-    /** Lift the refusal to touch Inbox and Sent Items (and their subfolders). */
-    allowProtected?: boolean;
     /** Resolve and report every id without deleting anything. */
     dryRun?: boolean;
 }
@@ -331,11 +300,9 @@ export interface DeletedEmail {
 }
 
 export interface DeleteEmailsResult {
-    /** How many were deleted; 0 in a dry run. */
-    deleted: number;
     /** Each email deleted or, in a dry run, each that would be. */
     emails: DeletedEmail[];
-    /** Each one left alone, refused mail included. */
+    /** Each one left alone. */
     failed: ItemFailure[];
 }
 
@@ -348,8 +315,9 @@ export interface OutlookDraft {
     to: string;
     /** Recipient addresses, best effort — an unresolved Exchange entry falls back to its name. */
     toEmails: string[];
-    /** Short plain-text preview, enough to tell similar drafts apart. */
-    bodyPreview: string;
+    /** Its own text and the thread it quotes, apart as an `Email` has them. */
+    body: string;
+    quoted: string;
     hasAttachments: boolean;
     lastModified: string;
     /** The Drafts folder it sits in; one account's drafts can span two. */
@@ -357,20 +325,10 @@ export interface OutlookDraft {
 }
 
 export interface ListDraftsOptions {
-    /** Newest-first cap on the drafts returned. Default 100. */
+    /** Newest-first cap on the drafts returned. Default: all of them. */
     limit?: number;
-    /** Characters of body preview per draft. Default 300; 0 omits it. */
-    previewChars?: number;
-}
-
-export interface ListDraftsResult {
-    account: string;
-    /** The Drafts folders scanned, in scan order. */
-    foldersScanned: string[];
-    /** Matching drafts found, before `limit` was applied. */
-    count: number;
-    truncated: boolean;
-    drafts: OutlookDraft[];
+    /** Read each draft's text. Default true. */
+    includeBody?: boolean;
 }
 
 export interface SendDraftsResult {
@@ -407,7 +365,7 @@ export interface SavedAttachment {
 }
 
 // ── Bounces ──────────────────────────────────────────────────────────────
-export interface ListBouncesOptions {
+export interface BounceOptions {
     /** How far back to scan. Default 30. */
     daysBack?: number;
 }
@@ -425,13 +383,6 @@ export interface Bounce {
     failedRecipients: string[];
 }
 
-export interface BounceReportOptions {
-    /** How far back to read bounce-backs and Sent Items. Default 30. */
-    daysBack?: number;
-    /** Count bounces already moved to Deleted Items too. Default true. */
-    includeDeletedItems?: boolean;
-}
-
 /** A sent message that at least one of its recipients bounced back from. */
 export interface BouncedSend {
     entryId: string;
@@ -446,8 +397,6 @@ export interface BouncedSend {
 }
 
 export interface BounceReport {
-    account: string;
-    scannedDays: number;
     /** Every distinct address the bounce-backs reported, lower-cased. */
     bouncedAddresses: string[];
     /** The sent messages with a bounced recipient, newest first. */
@@ -514,17 +463,24 @@ export interface SaveTemplateResult {
  * back to the default account: an address that doesn't resolve is an error.
  */
 export interface OutlookBridge {
+    /**
+     * A bridge like this one with some settings changed — how one call gets its
+     * own budget or cancellation: `bridge.withOptions({ signal }).listEmails(...)`.
+     * A signal given here is heeded beside one the bridge already had.
+     */
+    withOptions(options: BridgeOptions): OutlookBridge;
+
     /** Every mailbox this Outlook profile can reach, as SMTP addresses. */
     getAccounts(): Promise<string[]>;
 
     /** Recent mail from the Inbox root or one named folder, newest first. */
     listEmails(emailAccount: string, options?: ListEmailsOptions): Promise<Email[]>;
 
-    /** Walk every folder under the Inbox for the mail matching `filter`, newest first. */
-    searchInboxByFilter(emailAccount: string, filter?: InboxSearchFilter): Promise<Email[]>;
+    /** Walk every folder under the Inbox for the mail matching `options`, newest first. */
+    searchInbox(emailAccount: string, options?: SearchInboxOptions): Promise<Email[]>;
 
     /** One email read whole, by id. */
-    readEmailBody(email: EmailRef): Promise<Email>;
+    readEmail(email: EmailRef): Promise<Email>;
 
     /** The email currently selected, or open, in Outlook, read whole. Outlook only: Gmail can't say. */
     readSelectedEmail(): Promise<Email>;
@@ -538,7 +494,7 @@ export interface OutlookBridge {
      * than a guess: every field the description gives has to agree. The email
      * comes without its text.
      */
-    locateEmail(description: EmailDescription, options?: LocateEmailOptions): Promise<Email | null>;
+    locateEmail(description: EmailDescription): Promise<Email | null>;
 
     /** Write a new email: open it for review, file it as a draft, or send it. */
     sendEmail(emailAccount: string, params: SendEmailParams): Promise<SendEmailResult>;
@@ -547,7 +503,7 @@ export interface OutlookBridge {
     replyToEmail(emailAccount: string, email: EmailRef, params: ReplyEmailParams): Promise<ReplyEmailResult>;
 
     /** The folders under an account's Inbox, or with `from: 'mailbox'` every mail folder in its mailbox. */
-    listInboxFolders(emailAccount: string, options?: ListFoldersOptions): Promise<InboxFolderInfo[]>;
+    listFolders(emailAccount: string, options?: ListFoldersOptions): Promise<MailFolder[]>;
 
     /**
      * File emails into a folder, named as `ListEmailsOptions.folder` names one.
@@ -563,8 +519,8 @@ export interface OutlookBridge {
     ): Promise<MoveEmailsResult>;
 
     /**
-     * Delete mail by id into Deleted Items, refusing received and sent mail
-     * unless allowed — and mail in any other mailbox whatever is allowed.
+     * Delete mail by id into Deleted Items, refusing mail in any other mailbox.
+     * `dryRun` first shows which emails the ids lead to.
      */
     deleteEmails(
         emailAccount: string,
@@ -573,7 +529,7 @@ export interface OutlookBridge {
     ): Promise<DeleteEmailsResult>;
 
     /** The mail drafts bound to an account, newest first. */
-    listDrafts(emailAccount: string, options?: ListDraftsOptions): Promise<ListDraftsResult>;
+    listDrafts(emailAccount: string, options?: ListDraftsOptions): Promise<OutlookDraft[]>;
 
     /** Send the named drafts — each has to be one of this account's drafts. */
     sendDrafts(emailAccount: string, entryIds: readonly string[]): Promise<SendDraftsResult>;
@@ -588,11 +544,11 @@ export interface OutlookBridge {
         options?: SaveAttachmentOptions,
     ): Promise<SavedAttachment[]>;
 
-    /** The bounce-backs in the Inbox. To clear them away, pass their ids to deleteEmails with `allowProtected`. */
-    listBounces(emailAccount: string, options?: ListBouncesOptions): Promise<Bounce[]>;
+    /** The bounce-backs in the Inbox. To clear them away, pass their ids to deleteEmails. */
+    listBounces(emailAccount: string, options?: BounceOptions): Promise<Bounce[]>;
 
-    /** Which sent messages bounced, and for which of their recipients. */
-    readBounceReport(emailAccount: string, options?: BounceReportOptions): Promise<BounceReport>;
+    /** Which sent messages bounced, and for which of their recipients, by the bounces in the Inbox and Deleted Items. */
+    readBounceReport(emailAccount: string, options?: BounceOptions): Promise<BounceReport>;
 
     /** The names of the Outlook signatures on this machine. */
     listSignatures(): Promise<string[]>;

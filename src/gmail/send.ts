@@ -6,13 +6,11 @@ import { hasCode, OutlookError } from '../errors';
 import { FolderId } from '../mail';
 import { parseRecipient, recipientList } from '../shared/args';
 import { innerBodyHtml } from '../shared/replyBody';
-import type { EntryIdsRequest, ListDraftsRequest, ReplyRequest, SendRequest } from '../backend';
+import type { EntryIdsRequest, ListDraftsRequest, RawDraft, ReplyRequest, SendRequest } from '../backend';
 import type {
     ComposeAs,
     DeleteDraftsResult,
     ItemFailure,
-    ListDraftsResult,
-    OutlookDraft,
     ReplyEmailResult,
     SendDraftsResult,
     SendEmailResult,
@@ -46,16 +44,11 @@ interface GmailDraft {
 const webUrl = (account: string, place: string): string =>
     `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#${place}`;
 
-async function openInBrowser(access: GmailAccess, url: string): Promise<void> {
-    if (!access.open) throw new OutlookError('INVALID_REQUEST', 'This Gmail bridge was given no way to open a browser.');
-    await access.open(url);
-}
-
 /** Show an email in Gmail, in the browser. */
 export async function openEmail(access: GmailAccess, email: Parameters<typeof fetchEmail>[1]): Promise<void> {
     // Fetched first, so an email that has gone is an error here and not a blank page there.
     const { session, message } = await fetchEmail(access, email, 'quick');
-    await openInBrowser(access, webUrl(session.account, `all/${message.id}`));
+    await access.open(webUrl(session.account, `all/${message.id}`));
 }
 
 // ── Sending ──────────────────────────────────────────────────────────────
@@ -81,7 +74,6 @@ async function senderFor(session: GmailSession): Promise<string> {
 async function dispose(
     access: GmailAccess, session: GmailSession, email: OutgoingEmail, as: ComposeAs, threadId?: string,
 ): Promise<string> {
-    if (as === 'window' && !access.open) await openInBrowser(access, '');
     const raw = composeMessage(email);
     const inThread = threadId ? { threadId } : {};
     if (as === 'send') {
@@ -90,7 +82,7 @@ async function dispose(
     }
     const draft = await session.upload<GmailDraft>('drafts', { message: inThread }, raw, QUOTA_COST.draft);
     if (as === 'draft') return draft.id;
-    await openInBrowser(access, webUrl(session.account, `drafts?compose=${draft.message?.id ?? ''}`));
+    await access.open(webUrl(session.account, `drafts?compose=${draft.message?.id ?? ''}`));
     return '';
 }
 
@@ -224,12 +216,12 @@ async function listDraftIds(session: GmailSession): Promise<{ id: string; messag
     return drafts;
 }
 
-export async function listDrafts(access: GmailAccess, request: ListDraftsRequest): Promise<ListDraftsResult> {
+export async function listDrafts(access: GmailAccess, request: ListDraftsRequest): Promise<RawDraft[]> {
     const session = await openSession(access, request.account, 'standard');
     const folderPath = (await readFolders(session)).children.find(f => f.rootId === FolderId.Drafts)!.path;
     const ids = await listDraftIds(session);
-    const whole = request.previewChars > 0;
-    const rows = await session.map(ids.slice(0, request.limit), async ({ id }): Promise<OutlookDraft | null> => {
+    const whole = request.includeBody;
+    const rows = await session.map(ids.slice(0, request.limit), async ({ id }): Promise<RawDraft | null> => {
         let message: GmailMessage | undefined;
         try {
             ({ message } = await session.get<GmailDraft>(
@@ -246,21 +238,14 @@ export async function listDrafts(access: GmailAccess, request: ListDraftsRequest
             subject: header(message.payload, 'subject'),
             to: to.names,
             toEmails: to.addresses.split('; ').filter(Boolean),
-            bodyPreview: whole ? bodyText(message).trim().slice(0, request.previewChars) : '',
+            body: whole ? bodyText(message) : '',
             // Without the parts, what the email says of itself: one with files is mixed.
             hasAttachments: whole ? attachmentNames(message).length > 0 : message.payload?.mimeType === 'multipart/mixed',
             lastModified: stamp(message),
             folderPath,
         };
     });
-    const drafts = rows.filter(row => row !== null);
-    return {
-        account: request.account,
-        foldersScanned: [folderPath],
-        count: ids.length - (rows.length - drafts.length),
-        truncated: ids.length > request.limit,
-        drafts,
-    };
+    return rows.filter(row => row !== null);
 }
 
 /** Act on each named draft in turn, reporting what fails. An id may be the draft's, or its message's from a listing of Drafts. */

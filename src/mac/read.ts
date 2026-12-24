@@ -41,9 +41,9 @@ import {
     senderSnippet,
 } from './scripts';
 import { failureTag, OutlookError } from '../errors';
-import { folderLeafName, isOutgoingRoot, NON_INCOMING_ROOTS, REPLY_PREFIX, subjectGlobSource } from '../mail';
+import { folderLeafName, isOutgoingRoot, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
 import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
-import type { EmailLocator } from '../types';
+import type { EmailRef } from '../types';
 
 /**
  * Recent mail from the Inbox root or one folder, newest first. Entry ids here
@@ -101,7 +101,7 @@ ${messageByIdSnippet('        ')}
                 set subj to (subject of theMsg) as string
             end try
 ${outgoing ? firstRecipientSnippet('            ') : senderSnippet('            ')}
-${bodyTextSnippet('            ', request.previewChars)}
+${bodyTextSnippet('            ', request.includeBody)}
             set attNames to {}
             try
                 set attNames to name of every attachment of theMsg
@@ -182,7 +182,7 @@ async function accountByRootFolder(rootId: string): Promise<string> {
  * One email read whole, by id. `storeId` has no macOS meaning: `message id N`
  * resolves against the application, wherever the message sits.
  */
-export async function readEmailBody(email: EmailLocator): Promise<RawEmail> {
+export async function readEmail(email: EmailRef): Promise<RawEmail> {
     return readMessage(messageLookupSnippet(macMessageId(email.entryId)));
 }
 
@@ -207,10 +207,10 @@ export async function readSelectedEmail(): Promise<RawEmail> {
  * bulk reads and the subject and date tests run on the index. The results match
  * Windows; the cost doesn't, and a wide window over a big tree is heavier here.
  */
-export async function searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]> {
+export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
     // AppleScript reaches a child folder by name, so a path entry narrows to its leaf.
-    const asNameList = (list: readonly string[]) => `{${list.map(folderLeafName).filter(Boolean).map(asString).join(', ')}}`;
+    const onlyNames = `{${request.includeFolders.map(folderLeafName).filter(Boolean).map(asString).join(', ')}}`;
     // Sent, Drafts, Deleted and Junk hang UNDER the Inbox on an IMAP profile, so
     // their ids are collected first and the walk never descends into them — by
     // the profile's own id where it records one, through the account otherwise.
@@ -228,7 +228,7 @@ export async function searchInboxByFilter(request: SearchRequest): Promise<RawEm
         .join('\n');
 
     // Pass 1 — index every folder under the Inbox: path, id, subject, received.
-    const indexed = splitRecords(await runOsaScript(`on scanFolder(theFolder, prefix, cutoff, skipIds, skipNames, onlyNames, inScope)
+    const indexed = splitRecords(await runOsaScript(`on scanFolder(theFolder, prefix, cutoff, skipIds, onlyNames, inScope)
     set out to ""
     set idList to {}
     set subjList to {}
@@ -264,9 +264,6 @@ export async function searchInboxByFilter(request: SearchRequest): Promise<RawEm
         try
             if skipIds contains (id of f) then set skipThis to true
         end try
-        try
-            if skipNames contains ((name of f) as string) then set skipThis to true
-        end try
         if not skipThis then
             set childName to ""
             try
@@ -276,7 +273,7 @@ export async function searchInboxByFilter(request: SearchRequest): Promise<RawEm
             try
                 if onlyNames contains childName then set childScope to true
             end try
-            set out to out & my scanFolder(f, prefix & ${AS_LIST_SEP} & childName, cutoff, skipIds, skipNames, onlyNames, childScope)
+            set out to out & my scanFolder(f, prefix & ${AS_LIST_SEP} & childName, cutoff, skipIds, onlyNames, childScope)
         end if
     end repeat
     return out
@@ -288,8 +285,7 @@ ${rootFolderSnippet(acct, 'inbox', 'rootInbox')}
     set rootName to (name of rootInbox) as string
     set skipIds to {}
 ${skipIds}
-    set skipNames to ${asNameList(request.excludeFolders)}
-    set onlyNames to ${asNameList(request.includeFolders)}
+    set onlyNames to ${onlyNames}
 end tell
 -- The root is read on the terms its children are: when no folder is named, or
 -- when it is one of those named.
@@ -298,17 +294,9 @@ try
     if onlyNames contains rootName then set rootScope to true
 end try
 set cutoff to (current date) - (${asInt(request.daysBack)} * days)
-return my scanFolder(rootInbox, rootName, cutoff, skipIds, skipNames, onlyNames, rootScope)`, 'scan'));
+return my scanFolder(rootInbox, rootName, cutoff, skipIds, onlyNames, rootScope)`, 'scan'));
 
-    const subjectFiltered = !!(request.subjectLike || request.subjectPattern || request.excludeReplies);
     const likeRe = request.subjectLike ? new RegExp(subjectGlobSource(request.subjectLike), 'i') : null;
-    // PowerShell's -match is case-insensitive, so this test is too, whatever the
-    // caller's flags. Only u and v are kept: they decide how the source parses,
-    // and without u, /\p{L}/u would match the literal text "p{L}". Keeping g or y
-    // would carry lastIndex from one subject to the next.
-    const patternRe = request.subjectPattern
-        ? new RegExp(request.subjectPattern.source, 'i' + request.subjectPattern.flags.replace(/[^uv]/g, ''))
-        : null;
     const candidates = indexed
         .map(record => {
             const parts = splitFields(record);
@@ -320,13 +308,7 @@ return my scanFolder(rootInbox, rootName, cutoff, skipIds, skipNames, onlyNames,
                 receivedTime: field(parts, 3),
             };
         })
-        .filter(candidate => {
-            if (subjectFiltered && !candidate.subject) return false;
-            if (likeRe && !likeRe.test(candidate.subject)) return false;
-            if (patternRe && !patternRe.test(candidate.subject)) return false;
-            if (request.excludeReplies && REPLY_PREFIX.test(candidate.subject)) return false;
-            return true;
-        });
+        .filter(({ subject }) => !likeRe || (subject !== '' && likeRe.test(subject)));
     if (candidates.length === 0) return [];
 
     // Pass 2 — senders, attachment names and (when asked) bodies, for the survivors only.
@@ -340,7 +322,7 @@ ${senderSnippet('            ')}
             try
                 set attNames to name of every attachment of theMsg
             end try
-${bodyTextSnippet('            ', request.includeBody ? undefined : 0)}
+${bodyTextSnippet('            ', request.includeBody)}
             set out to out & ${asRow(['(id of theMsg as string)', 'sndName', 'sndAddr', 'my sanitizePositionalList(attNames)', 'bodyText'])}
         end if
     end repeat
@@ -361,8 +343,6 @@ end tell`, 'scan');
     for (const candidate of candidates) {
         const detail = details.get(candidate.id);
         if (!detail) continue;
-        // Attachment names only arrive with the details, so this test waits for them.
-        if (request.requireAttachment && detail.attachmentNames.length === 0) continue;
         matches.push({
             entryId: candidate.id,
             storeId: '',
@@ -376,7 +356,7 @@ end tell`, 'scan');
 }
 
 /** Open an email in Outlook and bring Outlook forward. */
-export async function openEmail(email: EmailLocator): Promise<void> {
+export async function openEmail(email: EmailRef): Promise<void> {
     const id = macMessageId(email.entryId);
     await runOsaScript(`
 tell application "Microsoft Outlook"

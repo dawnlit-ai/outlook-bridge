@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
-const {createGmailSignIn, OutlookError, parseGoogleClient} = require('../dist/index.js');
+const {OutlookError, parseGoogleClient} = require('../dist/index.js');
+const {createGmailSignIn} = require('../dist/gmail/signIn.js');
 
 const SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const visit = url => new Promise((resolve, reject) => http.get(url, res => {
@@ -61,14 +62,14 @@ test('signing in keeps the mailbox, and gives a token until Google refuses it', 
     assert.notEqual(asked[0].code_verifier, page.searchParams.get('code_challenge'));
     assert.deepEqual(Object.keys(state.records[0]).sort(), ['clientId', 'email', 'id', 'refreshToken', 'scope']);
 
-    assert.deepEqual(await google.accounts(), ['me@example.com']);
-    assert.equal(await google.accessToken('ME@example.com'), 'access-1');
+    assert.deepEqual(await google.access.accounts(), ['me@example.com']);
+    assert.equal(await google.access.accessToken('ME@example.com'), 'access-1');
     assert.equal(asked.length, 1, 'the token in hand is used');
-    assert.equal(await google.accessToken('me@example.com', 'access-1'), 'access-2');
+    assert.equal(await google.access.accessToken('me@example.com', 'access-1'), 'access-2');
     assert.equal(asked[1].grant_type, 'refresh_token');
     await google.signOut('Me@Example.com');
-    assert.deepEqual([state.records, await google.accounts()], [[], []]);
-    await assert.rejects(google.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /isn't signed in/.test(error.message));
+    assert.deepEqual([state.records, await google.access.accounts()], [[], []]);
+    await assert.rejects(google.access.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /isn't signed in/.test(error.message));
 });
 
 test('the wrong mailbox, or one without permission, is refused and nothing is kept', async t => {
@@ -96,10 +97,10 @@ test('only the browser that was sent can finish a sign-in, and it can be called 
 test('a sign-in Google says is over is forgotten; one it only could not answer for is kept', async t => {
     const record = {id: '1', refreshToken: 'r', clientId: 'cid', email: 'me@example.com', scope: SCOPE};
     const over = setup(t, {records: [record], token: () => ({error: 'invalid_grant'})});
-    await assert.rejects(over.google.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /lapsed/.test(error.message));
+    await assert.rejects(over.google.access.accessToken('me@example.com'), error => error.code === 'PERMISSION_DENIED' && /lapsed/.test(error.message));
     assert.deepEqual(over.state.records, []);
     const busy = setup(t, {records: [record], token: () => ({error: 'temporarily_unavailable'})});
-    await assert.rejects(busy.google.accessToken('me@example.com'), /refused: temporarily_unavailable/);
+    await assert.rejects(busy.google.access.accessToken('me@example.com'), /refused: temporarily_unavailable/);
     assert.deepEqual(busy.state.records, [record]);
 });
 
@@ -113,12 +114,12 @@ test('whatever keeps a mailbox from being signed in to, or a token from coming, 
     const back = answer => url => visit(`${url.searchParams.get('redirect_uri')}/?state=${url.searchParams.get('state')}&${answer}`);
 
     const {google} = setup(t, {records: [record], token: () => ({error: 'invalid_client'})});
-    assert.deepEqual(await failure(google.accessToken('me@example.com')), ['API_FAILED', 400, 'invalid_client']);
+    assert.deepEqual(await failure(google.access.accessToken('me@example.com')), ['API_FAILED', 400, 'invalid_client']);
     globalThis.fetch = async () => {
         throw new TypeError('fetch failed', {cause: new Error('getaddrinfo ENOTFOUND oauth2.googleapis.com')});
     };
-    assert.deepEqual(await failure(google.accessToken('me@example.com')), ['API_FAILED', 0, '']);
-    await assert.rejects(google.accessToken('me@example.com'), /Can't reach Google's sign-in: getaddrinfo ENOTFOUND/);
+    assert.deepEqual(await failure(google.access.accessToken('me@example.com')), ['API_FAILED', 0, '']);
+    await assert.rejects(google.access.accessToken('me@example.com'), /Can't reach Google's sign-in: getaddrinfo ENOTFOUND/);
 
     assert.deepEqual(await failure(setup(t, {email: 'other@example.com'}).google.signIn('me@example.com')), ['PERMISSION_DENIED']);
     assert.deepEqual(await failure(setup(t, {scope: 'openid email'}).google.signIn()), ['PERMISSION_DENIED']);
@@ -136,7 +137,7 @@ test('a sign-in made through another client, or only for reading, has to be made
             scope: undefined
         }]
     });
-    assert.deepEqual(await google.accounts(), []);
+    assert.deepEqual(await google.access.accounts(), []);
     state.client = null;
     await assert.rejects(google.signIn(), error => error.code === 'INVALID_REQUEST');
 });

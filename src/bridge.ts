@@ -10,17 +10,17 @@ import fs from 'fs';
 import path from 'path';
 import { windowsBackend } from './windows';
 import { macBackend } from './mac';
-import { type GmailAccess, gmailBackend } from './gmail';
-import type { Backend, RawEmail } from './backend';
+import { gmailBackend } from './gmail';
+import { createGmailSignIn, type GmailOptions, type GmailSignIn } from './gmail/signIn';
+import type { Backend, RawDraft, RawEmail } from './backend';
 import {
     choice,
     count,
-    emailLocator,
+    emailRef,
     entryIdList,
     flag,
     nameList,
     optionalContent,
-    optionalRegExp,
     optionalText,
     optionsObject,
     recipientList,
@@ -49,16 +49,12 @@ import {
     type ResolvedConfig,
     withConfig,
 } from './runtime';
-import type { ComposeAs, ComposeParams, Email, OutlookBridge } from './types';
+import type { ComposeAs, ComposeParams, OutlookBridge } from './types';
 
 /** Every default, stated once. */
 const DEFAULTS = {
     daysBack: 60,
     emailsLimit: 50,
-    previewChars: 600,
-    folderDepth: 2,
-    draftsLimit: 100,
-    draftsPreviewChars: 300,
     bounceDaysBack: 30,
     sentGroupsLimit: 3000,
     templateFolder: 'Templates',
@@ -71,8 +67,8 @@ const MAX_DAYS = 3650;
 /** What can become of a composed email; the first is the default, as it sends nothing. */
 const COMPOSE_AS: readonly [ComposeAs, ...ComposeAs[]] = ['window', 'draft', 'send'];
 
-/** An email for the caller: the sender's own text apart from the thread it quotes. */
-function toEmail(raw: RawEmail): Email {
+/** An email or a draft for the caller: its own text apart from the thread it quotes. */
+function splitText<T extends RawEmail | RawDraft>(raw: T): T & { quoted: string } {
     return { ...raw, ...splitQuotedOriginal(raw.body) };
 }
 
@@ -104,12 +100,15 @@ function composeContent(account: string, params: Partial<ComposeParams>): ReplyC
     };
 }
 
+/** What a bridge does, apart from the settings it does it under. */
+type Operations = Omit<OutlookBridge, 'withOptions'>;
+
 /**
  * The operations over one backend. A null backend is a platform without Outlook
  * automation: every operation rejects with UNSUPPORTED_PLATFORM before looking
  * at its arguments, since nothing about them could make it work.
  */
-export function createOperations(backendOrNull: Backend | null): OutlookBridge {
+export function createOperations(backendOrNull: Backend | null): Operations {
     const backend = (): Backend => {
         if (!backendOrNull) throw unsupportedPlatform();
         return backendOrNull;
@@ -130,44 +129,40 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 folderLabel: label,
                 daysBack: count(o.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
                 limit: count(o.limit, 'limit', DEFAULTS.emailsLimit, 1, 100_000),
-                previewChars: count(o.previewChars, 'previewChars', DEFAULTS.previewChars, 0, 1_000_000),
+                includeBody: flag(o.includeBody, 'includeBody', true),
             });
-            return emails.map(toEmail);
+            return emails.map(splitText);
         },
 
-        async searchInboxByFilter(emailAccount, filter) {
+        async searchInbox(emailAccount, options) {
             const platform = backend();
-            const f = optionsObject(filter, 'filter');
-            const matches = await platform.searchInboxByFilter({
+            const o = optionsObject(options);
+            const matches = await platform.searchInbox({
                 account: requiredText(emailAccount, 'emailAccount'),
-                daysBack: count(f.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
-                subjectLike: optionalText(f.subjectLike, 'subjectLike'),
-                subjectPattern: optionalRegExp(f.subjectPattern, 'subjectPattern'),
-                excludeReplies: flag(f.excludeReplies, 'excludeReplies', false),
-                requireAttachment: flag(f.requireAttachment, 'requireAttachment', false),
-                includeFolders: textList(f.includeFolders, 'includeFolders'),
-                excludeFolders: textList(f.excludeFolders, 'excludeFolders'),
-                includeBody: flag(f.includeBody, 'includeBody', true),
+                daysBack: count(o.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
+                subjectLike: optionalText(o.subjectLike, 'subjectLike'),
+                includeFolders: textList(o.includeFolders, 'includeFolders'),
+                includeBody: flag(o.includeBody, 'includeBody', true),
             });
             // A backend answers folder by folder; the stamps sort as text.
-            return matches.map(toEmail).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
+            return matches.map(splitText).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
         },
 
-        async readEmailBody(email) {
+        async readEmail(email) {
             const platform = backend();
-            return toEmail(await platform.readEmailBody(emailLocator(email)));
+            return splitText(await platform.readEmail(emailRef(email)));
         },
 
         async readSelectedEmail() {
-            return toEmail(await backend().readSelectedEmail());
+            return splitText(await backend().readSelectedEmail());
         },
 
         async openEmail(email) {
             const platform = backend();
-            await platform.openEmail(emailLocator(email));
+            await platform.openEmail(emailRef(email));
         },
 
-        async locateEmail(description, options) {
+        async locateEmail(description) {
             const platform = backend();
             const d = requireObject(description, 'description');
             const wanted = {
@@ -178,14 +173,10 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             requireDescribed(wanted);
             const emailAccount = optionalText(d.emailAccount, 'emailAccount');
             const folderPath = optionalText(d.folderPath, 'folderPath');
-            const fallbackDays = count(optionsObject(options).daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS);
             const search = {
-                daysBack: Math.min(MAX_DAYS, daysBackFor(wanted.receivedTime, fallbackDays)),
+                daysBack: Math.min(MAX_DAYS, daysBackFor(wanted.receivedTime, DEFAULTS.daysBack)),
                 subjectLike: subjectPrefilter(wanted.subject),
-                excludeReplies: false,
-                requireAttachment: false,
                 includeFolders: [],
-                excludeFolders: [],
                 // Judging a match reads subjects, senders and times, so the bodies
                 // (the heavy part of a scan) are left behind.
                 includeBody: false,
@@ -199,7 +190,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             for (const account of accounts) {
                 let matches;
                 try {
-                    matches = await platform.searchInboxByFilter({ account, ...search });
+                    matches = await platform.searchInbox({ account, ...search });
                 } catch (error) {
                     if (hasCode(error, 'ABORTED')) throw error;
                     // One mailbox that can't be read shouldn't decide the answer
@@ -209,7 +200,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
                 }
                 searched++;
                 const found = bestMatch(wanted, matches);
-                if (found) return toEmail(found);
+                if (found) return splitText(found);
             }
             if (searched === 0 && firstFailure !== undefined) throw firstFailure;
             return null;
@@ -254,7 +245,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             const p = requireObject(params, 'params');
             const request = {
                 account,
-                email: emailLocator(email),
+                email: emailRef(email),
                 replyAll: flag(p.replyAll, 'replyAll', false),
                 as: choice(p.as, 'as', COMPOSE_AS),
             };
@@ -262,13 +253,11 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             return platform.replyToEmail({ ...request, html });
         },
 
-        async listInboxFolders(emailAccount, options) {
+        async listFolders(emailAccount, options) {
             const platform = backend();
-            const o = optionsObject(options);
-            return platform.listInboxFolders({
+            return platform.listFolders({
                 account: requiredText(emailAccount, 'emailAccount'),
-                maxDepth: count(o.maxDepth, 'maxDepth', DEFAULTS.folderDepth, 1, 10),
-                from: choice(o.from, 'from', ['inbox', 'mailbox']),
+                from: choice(optionsObject(options).from, 'from', ['inbox', 'mailbox']),
             });
         },
 
@@ -278,13 +267,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             const ids = entryIdList(entryIds);
             const { ref, label } = folderOption(requiredText(folder, 'folder'));
             const createIfMissing = flag(optionsObject(options).createIfMissing, 'createIfMissing', false);
-            if (ids.length === 0) return {
-                folderPath: '',
-                folderCreated: false,
-                moved: 0,
-                movedEmails: [],
-                failed: []
-            };
+            if (ids.length === 0) return { folderPath: '', folderCreated: false, movedEmails: [], failed: [] };
             return platform.moveEmails({
                 account,
                 entryIds: ids,
@@ -298,21 +281,20 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const ids = entryIdList(entryIds);
-            const o = optionsObject(options);
-            const allowProtected = flag(o.allowProtected, 'allowProtected', false);
-            const dryRun = flag(o.dryRun, 'dryRun', false);
-            if (ids.length === 0) return { deleted: 0, emails: [], failed: [] };
-            return platform.deleteEmails({ account, entryIds: ids, allowProtected, dryRun });
+            const dryRun = flag(optionsObject(options).dryRun, 'dryRun', false);
+            if (ids.length === 0) return { emails: [], failed: [] };
+            return platform.deleteEmails({ account, entryIds: ids, dryRun });
         },
 
         async listDrafts(emailAccount, options) {
             const platform = backend();
             const o = optionsObject(options);
-            return platform.listDrafts({
+            const drafts = await platform.listDrafts({
                 account: requiredText(emailAccount, 'emailAccount'),
-                limit: count(o.limit, 'limit', DEFAULTS.draftsLimit, 1, 100_000),
-                previewChars: count(o.previewChars, 'previewChars', DEFAULTS.draftsPreviewChars, 0, 1_000_000),
+                limit: o.limit == null ? undefined : count(o.limit, 'limit', 0, 1, Number.MAX_SAFE_INTEGER),
+                includeBody: flag(o.includeBody, 'includeBody', true),
             });
+            return drafts.map(splitText);
         },
 
         async sendDrafts(emailAccount, entryIds) {
@@ -333,7 +315,7 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
 
         async saveEmailAttachments(email, fileNames, options) {
             const platform = backend();
-            const target = emailLocator(email);
+            const target = emailRef(email);
             const names = nameList(fileNames, 'fileNames');
             const destDir = optionalText(optionsObject(options).destDir, 'destDir');
             if (names.length === 0) return [];
@@ -363,12 +345,10 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
         async readBounceReport(emailAccount, options) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
-            const o = optionsObject(options);
-            const daysBack = count(o.daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS);
-            const includeDeletedItems = flag(o.includeDeletedItems, 'includeDeletedItems', true);
-            const bounces = await platform.listBounces({ account, daysBack, includeDeletedItems });
+            const daysBack = count(optionsObject(options).daysBack, 'daysBack', DEFAULTS.bounceDaysBack, 1, MAX_DAYS);
+            const bounces = await platform.listBounces({ account, daysBack, includeDeletedItems: true });
             const sent = await platform.readSentRecipientGroups({ account, daysBack, limit: DEFAULTS.sentGroupsLimit });
-            return buildBounceReport(account, daysBack, bounces, sent);
+            return buildBounceReport(bounces, sent);
         },
 
         async listSignatures() {
@@ -408,18 +388,6 @@ export function createOperations(backendOrNull: Backend | null): OutlookBridge {
 
 // ── Bridges ──────────────────────────────────────────────────────────────
 
-/** The operations, with the settings they run under. */
-export interface OutlookBridgeInstance extends OutlookBridge {
-    /** The settings this bridge runs with. */
-    readonly options: ResolvedConfig;
-
-    /**
-     * A bridge like this one with some settings changed — how one call gets its
-     * own budget or cancellation: `bridge.withOptions({ signal }).listEmails(...)`.
-     */
-    withOptions(options: BridgeOptions): OutlookBridgeInstance;
-}
-
 type AnyOperation = (...args: unknown[]) => Promise<unknown>;
 
 /**
@@ -430,12 +398,11 @@ type AnyOperation = (...args: unknown[]) => Promise<unknown>;
  * to the call's whole async subtree, which is why two bridges with different
  * settings can run concurrently without seeing each other's.
  */
-export function createBridge(backend: Backend | null, config: ResolvedConfig): OutlookBridgeInstance {
+export function createBridge(backend: Backend | null, config: ResolvedConfig): OutlookBridge {
     const operations = Object.entries(createOperations(backend) as unknown as Record<string, AnyOperation>)
         .map(([name, operation]) => [name, (...args: unknown[]) => withConfig(config, () => operation(...args))]);
     return {
-        ...Object.fromEntries(operations) as OutlookBridge,
-        options: Object.freeze({ ...config }),
+        ...Object.fromEntries(operations) as Operations,
         withOptions: options => createBridge(backend, mergeOptions(config, options)),
     };
 }
@@ -461,8 +428,13 @@ function platformBackend(): Backend | null {
  * const recent = await outlook.listEmails('me@example.com', { daysBack: 7 });
  * ```
  */
-export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeInstance {
+export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridge {
     return createBridge(platformBackend(), mergeOptions(DEFAULT_CONFIG, options));
+}
+
+/** A bridge to the Gmail mailboxes signed in to, and signing in and out of them. */
+export interface GmailBridge extends OutlookBridge, GmailSignIn {
+    withOptions(options: BridgeOptions): GmailBridge;
 }
 
 /**
@@ -472,13 +444,14 @@ export function createOutlookBridge(options: BridgeOptions = {}): OutlookBridgeI
  * `readSelectedEmail` has no counterpart there and rejects as NOT_IMPLEMENTED.
  *
  * ```ts
- * const gmail = createGmailBridge({
- *     accounts: () => ['me@example.com'],
- *     accessToken: account => tokenFor(account),
- * });
- * const recent = await gmail.listEmails('me@example.com', { daysBack: 7 });
+ * const gmail = createGmailBridge({ appName: 'My app', client: () => client, store, open: openInBrowser });
+ * const account = await gmail.signIn();
+ * const recent = await gmail.listEmails(account, { daysBack: 7 });
  * ```
  */
-export function createGmailBridge(access: GmailAccess, options: BridgeOptions = {}): OutlookBridgeInstance {
-    return createBridge(gmailBackend(access), mergeOptions(DEFAULT_CONFIG, options));
+export function createGmailBridge(gmail: GmailOptions, options: BridgeOptions = {}): GmailBridge {
+    const { access, ...signIn } = createGmailSignIn(gmail);
+    const withSignIn = (bridge: OutlookBridge): GmailBridge =>
+        ({ ...bridge, ...signIn, withOptions: changed => withSignIn(bridge.withOptions(changed)) });
+    return withSignIn(createBridge(gmailBackend(access), mergeOptions(DEFAULT_CONFIG, options)));
 }

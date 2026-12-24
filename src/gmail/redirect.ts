@@ -60,11 +60,8 @@ export async function listenForRedirect(state: string, appName: string): Promise
         server.listen(0, '127.0.0.1', resolve);
     });
 
-    const timer = setTimeout(() => rejectCode(new OutlookError(
-        'TIMEOUT',
-        'Sign-in timed out: the browser never came back.',
-        { runner: 'gmail', timeoutMs: SIGN_IN_TIMEOUT_MS },
-    )), SIGN_IN_TIMEOUT_MS);
+    const timer = setTimeout(
+        () => rejectCode(new OutlookError('TIMEOUT', 'Sign-in timed out: the browser never came back.')), SIGN_IN_TIMEOUT_MS);
     return {
         port: (server.address() as AddressInfo).port,
         code,

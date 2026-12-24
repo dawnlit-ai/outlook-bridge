@@ -1,5 +1,5 @@
 // Finding an email again from what was kept about it: the rules, as pure
-// functions. The search itself is an ordinary searchInboxByFilter per mailbox;
+// functions. The search itself is an ordinary searchInbox per mailbox;
 // what lives here is how narrow that search can be made, and which of its
 // results is the email.
 //

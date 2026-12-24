@@ -1,7 +1,7 @@
 // Changing what is in a Gmail mailbox's folders: filing mail, deleting it, the
 // template emails kept in one, and the bounce-backs.
 import { hasCode, OutlookError } from '../errors';
-import { FolderId, MAILBOX_ROOT, protectedMailMessage } from '../mail';
+import { FolderId, MAILBOX_ROOT } from '../mail';
 import { bounceReason, DSN_HEADER_MARKERS, failedRecipients } from '../shared/bounceRules';
 import { parseRecipient, recipientList } from '../shared/args';
 import {
@@ -31,16 +31,7 @@ import type {
 } from '../types';
 import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage } from './compose';
-import {
-    childNamed,
-    findFolder,
-    folderOf,
-    type GmailFolder,
-    inboxOf,
-    isUnder,
-    readFolders,
-    searchBelow
-} from './labels';
+import { childNamed, findFolder, folderOf, type GmailFolder, readFolders, searchBelow } from './labels';
 import { bodyHtml, bodyText, type GmailMessage, header, rawHeader, senderOf, stamp } from './message';
 import { DAY_MS, fetchAll, getFull, listIds, MESSAGE_ID, openSession } from './read';
 import { readSendAs } from './send';
@@ -145,13 +136,17 @@ export async function moveEmails(access: GmailAccess, request: MoveRequest): Pro
             return null;
         }
     });
-    const movedEmails = moved.filter(id => id !== null).map(entryId => ({ entryId, newEntryId: entryId }));
-    return { folderPath: folder.path, folderCreated: created, moved: movedEmails.length, movedEmails, failed };
+    return {
+        folderPath: folder.path,
+        folderCreated: created,
+        movedEmails: moved.filter(id => id !== null).map(entryId => ({ entryId, newEntryId: entryId })),
+        failed,
+    };
 }
 
 // ── Deleting ─────────────────────────────────────────────────────────────
 
-/** Into Trash, refusing received and sent mail unless allowed, whatever other label it carries. */
+/** Into Trash. */
 export async function deleteEmails(access: GmailAccess, request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const session = await openSession(access, request.account, 'scan');
     const top = await readFolders(session);
@@ -162,8 +157,6 @@ export async function deleteEmails(access: GmailAccess, request: DeleteEmailsReq
             const { payload, labelIds = [] } = await getHeaders(session, entryId, ['Subject']);
             subject = header(payload, 'subject');
             const folderPath = folderOf(top, labelIds)?.path ?? '';
-            const kept = !labelIds.includes('TRASH') && (labelIds.includes('SENT') || isUnder(inboxOf(top), labelIds));
-            if (kept && !request.allowProtected) throw new OutlookError('INVALID_REQUEST', protectedMailMessage(folderPath));
             if (!request.dryRun) await trash(session, entryId);
             return { entryId, subject, folderPath };
         } catch (error) {
@@ -172,8 +165,7 @@ export async function deleteEmails(access: GmailAccess, request: DeleteEmailsReq
             return null;
         }
     });
-    const emails = found.filter(email => email !== null);
-    return { deleted: request.dryRun ? 0 : emails.length, emails, failed };
+    return { emails: found.filter(email => email !== null), failed };
 }
 
 // ── Templates ────────────────────────────────────────────────────────────

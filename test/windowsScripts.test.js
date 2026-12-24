@@ -32,7 +32,6 @@ const EMAIL = {entryId: PROBE, storeId: PROBE};
 function probeCases() {
     const attachment = tempFileWith('report.pdf');
     const destDir = tempDir("ob-probe-\u2019$(x)'-");
-    const escapedProbe = PROBE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const outlook = createOperations(windowsBackend);
     return {
         getAccounts: () => outlook.getAccounts(),
@@ -52,29 +51,24 @@ function probeCases() {
             folder: `Inbox\\${PROBE}`,
             daysBack: 7,
             limit: 5,
-            previewChars: 100
         }),
-        listEmailsSentItems: () => outlook.listEmails(PROBE, {folder: 'Sent Items', previewChars: 0}),
-        searchInboxByFilter: () => outlook.searchInboxByFilter(PROBE, {
+        listEmailsSentItems: () => outlook.listEmails(PROBE, {folder: 'Sent Items', includeBody: false}),
+        searchInbox: () => outlook.searchInbox(PROBE, {
             daysBack: 14,
             subjectLike: `*${PROBE}*`,
-            subjectPattern: new RegExp(escapedProbe),
-            excludeReplies: true,
-            requireAttachment: true,
-            includeFolders: [PROBE],
-            excludeFolders: [`\\\\${PROBE}\\Inbox\\${PROBE}`],
+            includeFolders: [PROBE, `\\\\${PROBE}\\Inbox\\${PROBE}`],
             includeBody: false,
         }),
         readSelectedEmail: () => outlook.readSelectedEmail(),
-        readEmailBody: () => outlook.readEmailBody(EMAIL),
-        openEmail: () => outlook.openEmail(PROBE),
-        listInboxFolders: () => outlook.listInboxFolders(PROBE, {maxDepth: 3}),
-        listMailboxFolders: () => outlook.listInboxFolders(PROBE, {maxDepth: 3, from: 'mailbox'}),
+        readEmail: () => outlook.readEmail(EMAIL),
+        openEmail: () => outlook.openEmail(EMAIL),
+        listFolders: () => outlook.listFolders(PROBE),
+        listMailboxFolders: () => outlook.listFolders(PROBE, {from: 'mailbox'}),
         moveEmails: () => outlook.moveEmails(PROBE, [PROBE, 'other'], `Clients\\${PROBE}`, {createIfMissing: true}),
-        listDrafts: () => outlook.listDrafts(PROBE, {limit: 10, previewChars: 50}),
+        listDrafts: () => outlook.listDrafts(PROBE, {limit: 10}),
         sendDrafts: () => outlook.sendDrafts(PROBE, [PROBE]),
         deleteDrafts: () => outlook.deleteDrafts(PROBE, [PROBE]),
-        deleteEmails: () => outlook.deleteEmails(PROBE, [PROBE], {allowProtected: true}),
+        deleteEmails: () => outlook.deleteEmails(PROBE, [PROBE]),
         saveEmailAttachments: () => outlook.saveEmailAttachments(EMAIL, [PROBE, 'b.pdf'], {destDir}),
         listBounces: () => outlook.listBounces(PROBE, {daysBack: 10}),
         readBounceReport: () => outlook.readBounceReport(PROBE),
@@ -203,7 +197,6 @@ test('a move reports each email\'s new EntryID, read off the item Move() returns
     }, [{
         folderPath: '\\\\someone@example.com\\Inbox\\Archive',
         folderCreated: false,
-        moved: 1,
         movedEmails: [{entryId: 'OLD1', newEntryId: 'NEW1'}],
         failed: [{entryId: 'GONE', subject: '', error: 'not found'}],
     }]);
@@ -240,7 +233,7 @@ test('a filed reply reports the EntryID Save() gave it; a sent or shown reply re
     const base = {htmlBody: '<p>x</p>'};
     let result;
     const filed = await captureScripts(run, ['runPowerShellJson'], async () => {
-        result = await outlook.replyToEmail('someone@example.com', '00000000E1', {...base, as: 'draft'});
+        result = await outlook.replyToEmail('someone@example.com', {entryId: '00000000E1'}, {...base, as: 'draft'});
     }, [{to: 'Jo', subject: 'RE: Rates', repliedToSender: 'jo@x.com', draftEntryId: '00000000ABCDEF'}]);
     if (filed.error) throw filed.error;
     assert.equal(result.draftEntryId, '00000000ABCDEF');
@@ -252,7 +245,7 @@ test('a filed reply reports the EntryID Save() gave it; a sent or shown reply re
 
     for (const how of [{as: 'send'}, {as: 'window'}, {}]) {
         const other = await captureScripts(run, ['runPowerShellJson'], async () => {
-            result = await outlook.replyToEmail('someone@example.com', '00000000E1', {...base, ...how});
+            result = await outlook.replyToEmail('someone@example.com', {entryId: '00000000E1'}, {...base, ...how});
         }, [{to: 'Jo', subject: 'RE: Rates', repliedToSender: 'jo@x.com', draftEntryId: ''}]);
         if (other.error) throw other.error;
         assert.equal(result.draftEntryId, '');
@@ -280,10 +273,10 @@ test('every reader decodes the same row into the same email', async () => {
     };
     const email = {...row, body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: us'};
     // ConvertTo-Json unwraps a list of one, so the listings are given it that way.
-    for (const read of [o => o.listEmails('me@x.com'), o => o.searchInboxByFilter('me@x.com')]) {
+    for (const read of [o => o.listEmails('me@x.com'), o => o.searchInbox('me@x.com')]) {
         assert.deepEqual((await decode(read, [row])).result, [email]);
     }
-    for (const read of [o => o.readEmailBody({entryId: 'E1', storeId: 'S1'}), o => o.readSelectedEmail()]) {
+    for (const read of [o => o.readEmail({entryId: 'E1', storeId: 'S1'}), o => o.readSelectedEmail()]) {
         const {result, scripts} = await decode(read, [row]);
         assert.deepEqual(result, email);
         assert.match(scripts[0], /\$storeId = \[string\]\$item\.Parent\.Store\.StoreID/, 'the store it is in, not one it was asked for by');
@@ -291,13 +284,28 @@ test('every reader decodes the same row into the same email', async () => {
 });
 
 test('a listing asked for no text reads none', async () => {
-    const {result, scripts} = await decode(o => o.listEmails('me@x.com', {previewChars: 0}), [{
+    const {result, scripts} = await decode(o => o.listEmails('me@x.com', {includeBody: false}), [{
         entryId: 'E1',
         body: ''
     }]);
-    assert.match(scripts[0], /\$previewChars = 0\n/);
-    assert.match(scripts[0], /if \(\$previewChars -gt 0\) \{\s+try \{ \$bodyRaw = \[string\]\$item\.Body \} catch \{\}/);
+    assert.match(scripts[0], /\$includeBody = \$false\n/);
+    assert.match(scripts[0], /if \(\$includeBody\) \{ try \{ \$bodyRaw = \[string\]\$item\.Body \} catch \{\} \}/);
     assert.deepEqual([result[0].body, result[0].quoted], ['', '']);
+});
+
+test('a draft is listed with its own text apart from the thread it answers, as an email is', async () => {
+    const row = {
+        entryId: 'D1', subject: 'RE: Rates', to: 'Jo Doe', toEmails: 'jo@x.com', hasAttachments: false,
+        lastModified: '2026-08-01 09:30', folderPath: '\\\\me@x.com\\Drafts',
+        body: b64('Agréé – “ok”.\r\n\r\n-----Original Message-----\r\nFrom: Jo'),
+    };
+    const {result, scripts} = await decode(o => o.listDrafts('me@x.com'), [row]);
+    assert.deepEqual(result, [{
+        ...row, toEmails: ['jo@x.com'], body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: Jo',
+    }]);
+    assert.match(scripts[0], /\$includeBody = \$true\n/);
+    const {result: some} = await decode(o => o.listDrafts('me@x.com', {limit: 1}), [row, {...row, entryId: 'D2'}]);
+    assert.deepEqual(some.map(d => d.entryId), ['D1'], 'the script gives them newest first');
 });
 
 test('a delete reports what went, or in a dry run would, and each failure beside why', async () => {
@@ -306,13 +314,13 @@ test('a delete reports what went, or in a dry run would, and each failure beside
         failed: {
             entryId: 'E2',
             subject: 'Kept',
-            error: 'received or sent mail, in \\\\me@x.com\\Inbox - pass allowProtected to delete it'
+            error: 'item is in another mailbox, not this account - refusing to delete'
         },
     };
     const {result} = await decode(o => o.deleteEmails('me@x.com', ['E1', 'E2']), [output]);
-    assert.deepEqual(result, {deleted: 1, emails: output.emails, failed: [output.failed]});
+    assert.deepEqual(result, {emails: output.emails, failed: [output.failed]});
     const dry = await decode(o => o.deleteEmails('me@x.com', ['E1', 'E2'], {dryRun: true}), [output]);
-    assert.deepEqual(dry.result, {...result, deleted: 0});
+    assert.deepEqual(dry.result, result);
 });
 
 test('bounces are listed from the Inbox alone, and for the report from Deleted Items too', async () => {

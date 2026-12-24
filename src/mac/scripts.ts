@@ -334,20 +334,12 @@ ${indent}    set theMsg to message id theId
 ${indent}end try`;
 }
 
-/**
- * `theMsg`'s plain-text body as `bodyText`: whole, cut to `maxChars`, or — with
- * a `maxChars` of 0 — not read at all, the body being the one expensive
- * property of a message.
- */
-export function bodyTextSnippet(indent: string, maxChars?: number): string {
-    if (maxChars === 0) return `${indent}set bodyText to ""`;
-    const read = `${indent}set bodyText to ""
+/** `theMsg`'s plain-text body as `bodyText`, or "" when it isn't wanted, the body being the one expensive property of a message. */
+export function bodyTextSnippet(indent: string, wanted = true): string {
+    return `${indent}set bodyText to ""` + (wanted ? `
 ${indent}try
 ${indent}    set bodyText to (plain text content of theMsg) as string
-${indent}end try`;
-    if (maxChars === undefined) return read;
-    return `${read}
-${indent}if (length of bodyText) > ${asInt(maxChars)} then set bodyText to text 1 thru ${asInt(maxChars)} of bodyText`;
+${indent}end try` : '');
 }
 
 /**

@@ -13,10 +13,10 @@ import type {
     DeleteDraftsResult,
     DeleteEmailsResult,
     Email,
-    EmailLocator,
-    InboxFolderInfo,
-    ListDraftsResult,
+    EmailRef,
+    MailFolder,
     MoveEmailsResult,
+    OutlookDraft,
     ReplyEmailResult,
     SavedAttachment,
     SaveTemplateResult,
@@ -46,6 +46,9 @@ export interface MailFolderRef {
 /** An email as a backend reads it: `body` is all the text read, the quoted thread still in it. */
 export type RawEmail = Omit<Email, 'quoted'>;
 
+/** A draft, likewise. */
+export type RawDraft = Omit<OutlookDraft, 'quoted'>;
+
 export interface SendRequest extends AccountRequest {
     /** One entry per recipient, each an address or a display-name form. */
     readonly to: readonly string[];
@@ -61,7 +64,7 @@ export interface SendRequest extends AccountRequest {
 }
 
 export interface ReplyRequest extends AccountRequest {
-    readonly email: EmailLocator;
+    readonly email: EmailRef;
     /** The HTML to insert above the quoted original, fully composed. */
     readonly html: string;
     readonly replyAll: boolean;
@@ -74,23 +77,17 @@ export interface ListEmailsRequest extends AccountRequest {
     readonly folderLabel: string;
     readonly daysBack: number;
     readonly limit: number;
-    /** 0 means no body is read at all. */
-    readonly previewChars: number;
+    readonly includeBody: boolean;
 }
 
 export interface SearchRequest extends AccountRequest {
     readonly daysBack: number;
     readonly subjectLike?: string;
-    readonly subjectPattern?: RegExp;
-    readonly excludeReplies: boolean;
-    readonly requireAttachment: boolean;
     readonly includeFolders: readonly string[];
-    readonly excludeFolders: readonly string[];
     readonly includeBody: boolean;
 }
 
 export interface ListFoldersRequest extends AccountRequest {
-    readonly maxDepth: number;
     /** Below the Inbox, or from the top of the mailbox. */
     readonly from: 'inbox' | 'mailbox';
 }
@@ -107,17 +104,17 @@ export interface MoveRequest extends EntryIdsRequest {
 }
 
 export interface DeleteEmailsRequest extends EntryIdsRequest {
-    readonly allowProtected: boolean;
     readonly dryRun: boolean;
 }
 
 export interface ListDraftsRequest extends AccountRequest {
-    readonly limit: number;
-    readonly previewChars: number;
+    /** Undefined for all of them. */
+    readonly limit?: number;
+    readonly includeBody: boolean;
 }
 
 export interface SaveAttachmentsRequest {
-    readonly email: EmailLocator;
+    readonly email: EmailRef;
     /** Non-empty; matched exactly first, then ignoring case and whitespace. */
     readonly fileNames: readonly string[];
     /** An existing directory to save into. */
@@ -157,31 +154,34 @@ export interface SaveTemplateRequest extends AccountRequest {
     readonly htmlBody: string;
 }
 
+/** How many levels down a folder listing goes: past any real tree, and a stop for a broken one. */
+export const FOLDER_DEPTH = 10;
+
 /** One kind of mailbox: Outlook on Windows, Outlook on macOS, or Gmail. */
 export interface Backend {
     getAccounts(): Promise<string[]>;
 
     listEmails(request: ListEmailsRequest): Promise<RawEmail[]>;
 
-    searchInboxByFilter(request: SearchRequest): Promise<RawEmail[]>;
+    searchInbox(request: SearchRequest): Promise<RawEmail[]>;
 
-    readEmailBody(email: EmailLocator): Promise<RawEmail>;
+    readEmail(email: EmailRef): Promise<RawEmail>;
 
     readSelectedEmail(): Promise<RawEmail>;
 
-    openEmail(email: EmailLocator): Promise<void>;
+    openEmail(email: EmailRef): Promise<void>;
 
     sendEmail(request: SendRequest): Promise<SendEmailResult>;
 
     replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult>;
 
-    listInboxFolders(request: ListFoldersRequest): Promise<InboxFolderInfo[]>;
+    listFolders(request: ListFoldersRequest): Promise<MailFolder[]>;
 
     moveEmails(request: MoveRequest): Promise<MoveEmailsResult>;
 
     deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult>;
 
-    listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult>;
+    listDrafts(request: ListDraftsRequest): Promise<RawDraft[]>;
 
     sendDrafts(request: EntryIdsRequest): Promise<SendDraftsResult>;
 

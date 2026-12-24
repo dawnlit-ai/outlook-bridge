@@ -17,8 +17,8 @@
 //    verified ones.
 import { getAccounts } from './accounts';
 import { replyToEmail, sendEmail } from './send';
-import { listEmails, openEmail, readEmailBody, readSelectedEmail, searchInboxByFilter } from './read';
-import { listInboxFolders, moveEmails } from './folders';
+import { listEmails, openEmail, readEmail, readSelectedEmail, searchInbox } from './read';
+import { listFolders, moveEmails } from './folders';
 import { deleteDrafts, listDrafts, sendDrafts } from './drafts';
 import { deleteEmails } from './cleanup';
 import { saveEmailAttachments } from './attachments';
@@ -30,13 +30,13 @@ import type { Backend } from '../backend';
 export const macBackend: Backend = {
     getAccounts,
     listEmails,
-    searchInboxByFilter,
-    readEmailBody,
+    searchInbox,
+    readEmail,
     readSelectedEmail,
     openEmail,
     sendEmail,
     replyToEmail,
-    listInboxFolders,
+    listFolders,
     moveEmails,
     deleteEmails,
     listDrafts,

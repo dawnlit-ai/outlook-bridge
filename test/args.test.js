@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const {
     count,
-    emailLocator,
+    emailRef,
     entryIdList,
     flag,
     parseRecipient,
@@ -45,12 +45,12 @@ test('entryIdList trims, deduplicates and keeps order', () => {
     assert.throws(() => entryIdList('a'), invalid);
 });
 
-test('emailLocator accepts an id or a row, dropping a blank store id', () => {
-    assert.deepEqual(emailLocator('E1'), {entryId: 'E1'});
-    assert.deepEqual(emailLocator({entryId: 'E1', storeId: '', subject: 'x'}), {entryId: 'E1'});
-    assert.deepEqual(emailLocator({entryId: 'E1', storeId: 'S1'}), {entryId: 'E1', storeId: 'S1'});
-    assert.throws(() => emailLocator({storeId: 'S1'}), invalid);
-    assert.throws(() => emailLocator(null), invalid);
+test('emailRef takes an email or its two ids, dropping a blank store id', () => {
+    assert.throws(() => emailRef('E1'), invalid);
+    assert.deepEqual(emailRef({entryId: 'E1', storeId: '', subject: 'x'}), {entryId: 'E1'});
+    assert.deepEqual(emailRef({entryId: 'E1', storeId: 'S1'}), {entryId: 'E1', storeId: 'S1'});
+    assert.throws(() => emailRef({storeId: 'S1'}), invalid);
+    assert.throws(() => emailRef(null), invalid);
 });
 
 test('recipientList splits on commas and semicolons outside quotes and angle brackets', () => {

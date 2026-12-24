@@ -1,4 +1,4 @@
-// Signing in to Google for the mailboxes createGmailBridge reaches.
+// Signing in to Google for the mailboxes a Gmail bridge reaches.
 //
 // For a desktop app: the browser shows Google's own page and comes back to this
 // computer. The app brings the Google Cloud client to sign in through, and keeps
@@ -46,11 +46,10 @@ export interface GmailSignInStore {
     remove(email: string): void | Promise<void>;
 }
 
-export interface GmailSignInOptions {
+/** What a Gmail bridge needs of the app it is in. */
+export interface GmailOptions {
     /** The app's name, for the page the browser ends on. */
     appName: string;
-    /** What to tell someone signing in while there is no client. */
-    noClient?: string;
     store: GmailSignInStore;
 
     /** The client to sign in through, or null while there is none. */
@@ -60,14 +59,8 @@ export interface GmailSignInOptions {
     open(url: string): void | Promise<void>;
 }
 
-/** The mailboxes signed in to, as createGmailBridge takes them, and signing in and out of them. */
-export interface GmailSignIn extends GmailAccess {
-    accounts(): Promise<string[]>;
-
-    accessToken(account: string, rejected?: string): Promise<string>;
-
-    open(url: string): void | Promise<void>;
-
+/** Signing in to mailboxes, and out of them. The ones signed in to are what `getAccounts` lists. */
+export interface GmailSignIn {
     /**
      * Sign in to a mailbox in the browser, and answer with its address once that's
      * kept. A sign-in already waiting is given up. With `email`, signing in to any
@@ -121,7 +114,7 @@ function emailIn(idToken: string | undefined): string {
 
 const keyOf = (email: string): string => email.trim().toLowerCase();
 
-export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
+export function createGmailSignIn(options: GmailOptions): GmailSignIn & { access: GmailAccess } {
     const { store } = options;
     /** This process's access tokens, by mailbox, and the sign-in each is from. */
     const held = new Map<string, { token: string; expiresAt: number; signInId: string }>();
@@ -130,7 +123,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
 
     async function requireClient(): Promise<GoogleClient> {
         const client = await options.client();
-        if (!client) throw new OutlookError('INVALID_REQUEST', options.noClient ?? 'There is no Google client to sign in through yet.');
+        if (!client) throw new OutlookError('INVALID_REQUEST', 'There is no Google client to sign in through yet.');
         return client;
     }
 
@@ -146,7 +139,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
 
     async function requestToken(params: Record<string, string>): Promise<TokenResponse> {
         const { clientId, clientSecret } = await requireClient();
-        const request = 'POST /token';
+        const script = 'POST /token';
         let res: Response;
         try {
             res = await fetch('https://oauth2.googleapis.com/token', {
@@ -160,7 +153,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
             });
         } catch (err) {
             throw new OutlookError('API_FAILED', `Can't reach Google's sign-in: ${causeOf(err)}`, {
-                status: 0, reason: '', request, cause: err,
+                status: 0, reason: '', script, cause: err,
             });
         }
         const body = await res.json().catch(() => ({})) as Partial<TokenResponse> & {
@@ -171,7 +164,7 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
             throw new OutlookError(
                 'API_FAILED',
                 `Google's sign-in refused: ${body.error_description || body.error || `HTTP ${res.status}`}`,
-                { status: res.status, reason: body.error ?? '', request },
+                { status: res.status, reason: body.error ?? '', script },
             );
         }
         return body as TokenResponse;
@@ -191,13 +184,11 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
         await store.remove(email);
     }
 
-    const cancelSignIn = (): void => pending?.cancel(new OutlookError('ABORTED', 'Sign-in cancelled.', { runner: 'gmail' }));
+    const cancelSignIn = (): void => pending?.cancel(new OutlookError('ABORTED', 'Sign-in cancelled.'));
 
-    return {
+    const access: GmailAccess = {
         open: url => options.open(url),
         accounts: async () => (await usable()).map(r => r.email),
-        cancelSignIn,
-        signOut,
 
         async accessToken(email, rejected) {
             const record = await find(email);
@@ -218,6 +209,12 @@ export function createGmailSignIn(options: GmailSignInOptions): GmailSignIn {
                 throw new OutlookError('PERMISSION_DENIED', `The Google sign-in for ${email} has lapsed. Sign in to it again.`);
             }
         },
+    };
+
+    return {
+        access,
+        cancelSignIn,
+        signOut,
 
         async signIn(email) {
             const { clientId } = await requireClient();

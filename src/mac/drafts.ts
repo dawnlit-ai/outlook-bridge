@@ -31,11 +31,11 @@ import {
     resolveMacAccount,
     rootFolderSnippet,
 } from './scripts';
-import type { EntryIdsRequest, ListDraftsRequest } from '../backend';
-import type { DeleteDraftsResult, ItemFailure, ListDraftsResult, SendDraftsResult } from '../types';
+import type { EntryIdsRequest, ListDraftsRequest, RawDraft } from '../backend';
+import type { DeleteDraftsResult, ItemFailure, SendDraftsResult } from '../types';
 
-/** The account's drafts, newest first. Bodies are previewed, never returned whole. */
-export async function listDrafts(request: ListDraftsRequest): Promise<ListDraftsResult> {
+/** The account's drafts, newest first. */
+export async function listDrafts(request: ListDraftsRequest): Promise<RawDraft[]> {
     const acct = await resolveMacAccount(request.account);
     const raw = await runOsaScript(`tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
@@ -66,7 +66,7 @@ ${rootFolderSnippet(acct, 'drafts', 'draftsFolder')}
                 end try
             end repeat
         end try
-${bodyTextSnippet('        ', request.previewChars)}
+${bodyTextSnippet('        ', request.includeBody)}
         set attCount to 0
         try
             set attCount to count of attachments of theMsg
@@ -89,20 +89,14 @@ end tell`, 'standard');
             subject: field(parts, 1),
             to: field(parts, 2),
             toEmails: splitList(field(parts, 3)),
-            bodyPreview: field(parts, 4).replace(/\s+/g, ' ').trim(),
+            body: field(parts, 4),
             hasAttachments: intField(parts, 5) > 0,
             lastModified: field(parts, 6),
             folderPath,
         };
     });
     drafts.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
-    return {
-        account: request.account,
-        foldersScanned: [folderPath],
-        count: drafts.length,
-        truncated: drafts.length > request.limit,
-        drafts: drafts.slice(0, request.limit),
-    };
+    return drafts.slice(0, request.limit);
 }
 
 /**

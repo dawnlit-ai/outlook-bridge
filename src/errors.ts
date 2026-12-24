@@ -17,7 +17,6 @@
  * - `PERMISSION_DENIED` — macOS privacy control, or Google, kept the package from what it needed.
  * - `SCRIPT_FAILED` — the automation script ran and failed.
  * - `API_FAILED` — the Gmail API, or Google's sign-in, refused a request or couldn't be reached.
- * - `OUTPUT_TOO_LARGE` — the script printed more than `maxBufferBytes` and was killed.
  * - `TIMEOUT` — the run exceeded its time budget and was killed.
  * - `ABORTED` — the caller's AbortSignal fired.
  */
@@ -30,7 +29,6 @@ export type OutlookErrorCode =
     | 'PERMISSION_DENIED'
     | 'SCRIPT_FAILED'
     | 'API_FAILED'
-    | 'OUTPUT_TOO_LARGE'
     | 'TIMEOUT'
     | 'ABORTED';
 
@@ -49,32 +47,21 @@ export class OutlookError extends Error {
     // Declared rather than defined: a class field would give every error each of
     // these as undefined, and an error should have only the ones it can fill in.
 
-    /** `ACCOUNT_NOT_FOUND`: the address no mailbox matched. */
-    declare readonly account?: string;
     /** `NOT_FOUND`: what didn't resolve. */
     declare readonly kind?: NotFoundKind;
-    /** `SCRIPT_FAILED`, `OUTPUT_TOO_LARGE`, `TIMEOUT`, `ABORTED`: what was running. */
-    declare readonly runner?: ScriptRunner;
     /**
-     * `SCRIPT_FAILED`, `OUTPUT_TOO_LARGE`, `TIMEOUT`: the script exactly as it ran —
-     * the most useful thing to have when one of these fires, and otherwise
-     * reachable only through a debug hook wired up in advance. For Gmail, the request.
+     * `SCRIPT_FAILED`, `API_FAILED`, `TIMEOUT`: the script exactly as it ran. For
+     * Gmail, the request, which never holds the access token.
      */
     declare readonly script?: string;
     /** `SCRIPT_FAILED`: the line of `script` it failed on, when the runner reports one. */
     declare readonly line?: number;
     /** `SCRIPT_FAILED`: everything the run wrote to stderr. */
     declare readonly stderr?: string;
-    /** `SCRIPT_FAILED`: how long it ran. */
-    declare readonly durationMs?: number;
-    /** `TIMEOUT`: the time it was allowed. */
-    declare readonly timeoutMs?: number;
     /** `API_FAILED`: the HTTP status; 0 when no answer came. */
     declare readonly status?: number;
     /** `API_FAILED`: Google's own word for it, such as `rateLimitExceeded`; '' when it gave none. */
     declare readonly reason?: string;
-    /** `API_FAILED`: what was asked for. Never holds the access token. */
-    declare readonly request?: string;
     /** The underlying failure, when there was one. */
     declare readonly cause?: unknown;
 
@@ -129,32 +116,21 @@ export function failureTag(code: ScriptFailureCode, kind?: NotFoundKind): string
 
 const FAILURE_TAG = /\[outlook-bridge:(ACCOUNT_NOT_FOUND|NOT_FOUND|INVALID_REQUEST|PERMISSION_DENIED)(?::([a-z]+))?\]\s*/;
 
-/** A script's account-not-found message names the address in single quotes. */
-const QUOTED_ACCOUNT = /'(.*)'/;
-
 /** The error a tagged script message stands for, or null when the message carries no tag. */
 export function errorFromTaggedMessage(message: string): OutlookError | null {
     const match = FAILURE_TAG.exec(message);
     if (!match) return null;
     const code = match[1] as ScriptFailureCode;
     const text = (message.slice(0, match.index) + message.slice(match.index + match[0].length)).trim();
-    switch (code) {
-        case 'ACCOUNT_NOT_FOUND':
-            return new OutlookError(code, text, { account: QUOTED_ACCOUNT.exec(text)?.[1] ?? '' });
-        case 'NOT_FOUND':
-            return new OutlookError(code, text, { kind: NOT_FOUND_KINDS.find(k => k === match[2]) ?? 'email' });
-        default:
-            return new OutlookError(code, text);
-    }
+    return new OutlookError(code, text, code === 'NOT_FOUND' ? { kind: NOT_FOUND_KINDS.find(k => k === match[2]) ?? 'email' } : {});
 }
 
 /**
  * Turn a failed run into the most specific error that can be proven.
  *
  * Order matters. An abort and a timeout both kill the child, so the signal's
- * own state is checked before the kill; an overflow kills it too, and is told
- * apart by its error code. Only then is the script's message worth reading — a
- * process killed mid-write may have printed a partial, misleading one.
+ * own state is checked before the kill. Only then is the script's message worth
+ * reading — a process killed mid-write may have printed a partial, misleading one.
  */
 export function classifyRunFailure(init: {
     runner: ScriptRunner;
@@ -165,41 +141,27 @@ export function classifyRunFailure(init: {
     message?: string;
     /** The script line the failure was raised on, when known. */
     line?: number;
-    durationMs: number;
     /** The error `execFile` handed back. */
     nodeError?: (Error & { killed?: boolean; code?: string | number | null }) | null;
     /** The time budget in force, for the TIMEOUT message. */
     timeoutMs?: number;
-    /** The stdout cap in force, for the OUTPUT_TOO_LARGE message. */
-    maxBufferBytes?: number;
     signal?: AbortSignal;
 }): OutlookError {
-    const { runner, script, stderr, durationMs, nodeError, timeoutMs, signal } = init;
+    const { runner, script, stderr, nodeError, timeoutMs, signal } = init;
 
     if (signal?.aborted || nodeError?.name === 'AbortError' || nodeError?.code === 'ABORT_ERR') {
-        return new OutlookError('ABORTED', `${runner} run was aborted by the caller.`, {
-            runner,
-            cause: signal?.reason
-        });
+        return new OutlookError('ABORTED', `${runner} run was aborted by the caller.`, { cause: signal?.reason });
     }
     if (nodeError?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-        return new OutlookError(
-            'OUTPUT_TOO_LARGE',
-            `${runner} output exceeded maxBufferBytes (${init.maxBufferBytes ?? 0}). Raise maxBufferBytes, or narrow the request.`,
-            { runner, script },
-        );
+        return new OutlookError('SCRIPT_FAILED', `${runner} printed too much to take in. Narrow the request.`, { script });
     }
     if (nodeError?.killed && timeoutMs) {
-        return new OutlookError(
-            'TIMEOUT',
-            `${runner} run exceeded its ${timeoutMs}ms budget and was killed.`,
-            { runner, script, timeoutMs },
-        );
+        return new OutlookError('TIMEOUT', `${runner} run exceeded its ${timeoutMs}ms budget and was killed.`, { script });
     }
     const message = (init.message ?? '').trim() || stderr.trim() || nodeError?.message || '';
     return errorFromTaggedMessage(message) ?? new OutlookError(
         'SCRIPT_FAILED',
         message || `${runner} failed with no output.`,
-        { runner, script, line: init.line, stderr, durationMs, cause: nodeError ?? undefined },
+        { script, line: init.line, stderr, cause: nodeError ?? undefined },
     );
 }

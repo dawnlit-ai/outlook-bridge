@@ -35,12 +35,12 @@ function parseFailure(stderr: string): { message: string } {
  */
 export async function runOsaScript(source: string, budget: RunBudget): Promise<string> {
     // The full text is what osascript compiles, so it is also what error offsets
-    // refer to and what the debug hook and errors carry.
+    // refer to and what errors carry.
     const script = AS_HANDLERS + source;
     const file = tempFile('osa', 'applescript');
     fs.writeFileSync(file, script, 'utf8');
     try {
-        const { stdout } = await runScriptProcess({
+        const stdout = await runScriptProcess({
             runner: RUNNER,
             command: 'osascript',
             args: [file],

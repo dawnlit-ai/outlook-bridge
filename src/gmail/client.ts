@@ -11,29 +11,16 @@ import { getConfig, reportRun, type RunBudget, timeoutFor } from '../runtime';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 const UPLOAD_API = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/';
 
-/**
- * Where the mail comes from: the mailboxes signed in to, and a token for each.
- *
- * Signing in belongs to the caller. This package never sees a password, a
- * refresh token or a client secret, only access tokens as it needs them.
- */
+/** Where the mail comes from: the mailboxes signed in to, and a token for each. */
 export interface GmailAccess {
-    /** The addresses of the mailboxes that can be reached. Asked again on every call. */
+    /** Asked again on every call. */
     accounts(): readonly string[] | Promise<readonly string[]>;
 
-    /**
-     * An access token for one of them, allowed `gmail.modify`; `gmail.readonly` is
-     * enough for the reading operations.
-     * `rejected` is the token Google has just refused, when there is one, so a
-     * cached copy of it isn't handed back.
-     */
+    /** `rejected` is the token Google has just refused, so a cached copy of it isn't handed back. */
     accessToken(account: string, rejected?: string): string | Promise<string>;
 
-    /**
-     * Open a page in the browser: where Gmail shows an email, or a draft to finish.
-     * Without it, whatever would open a window is refused.
-     */
-    open?(url: string): void | Promise<void>;
+    /** Open a page in the browser: where Gmail shows an email, or a draft to finish. */
+    open(url: string): void | Promise<void>;
 }
 
 // ── Quota ────────────────────────────────────────────────────────────────
@@ -259,7 +246,7 @@ export class GmailSession {
                 throw new OutlookError(
                     'API_FAILED',
                     `Can't reach Gmail: ${causeOf(error)}${repeatable ? '' : MAY_HAVE_GONE}`,
-                    { status: 0, reason: '', request, cause: error },
+                    { status: 0, reason: '', script: request, cause: error },
                 );
             }
             if (response.ok) return body as T;
@@ -288,7 +275,11 @@ export class GmailSession {
                 throw new OutlookError('PERMISSION_DENIED', `Google refused access to ${this.account}: ${message}`);
             }
             const unsure = !repeatable && response.status >= 500 ? MAY_HAVE_GONE : '';
-            throw new OutlookError('API_FAILED', message + unsure, { status: response.status, reason, request });
+            throw new OutlookError('API_FAILED', message + unsure, {
+                status: response.status,
+                reason,
+                script: request
+            });
         }
     }
 
@@ -344,13 +335,10 @@ export class GmailSession {
     private cutOff(request: string, after = ''): OutlookError {
         const callers = getConfig().signal;
         if (callers?.aborted) {
-            return new OutlookError('ABORTED', `gmail run was aborted by the caller${after}.`, {
-                runner: 'gmail', cause: callers.reason,
-            });
+            return new OutlookError('ABORTED', `gmail run was aborted by the caller${after}.`, { cause: callers.reason });
         }
-        return new OutlookError('TIMEOUT', `gmail run exceeded its ${this.timeoutMs}ms budget and was killed${after}.`, {
-            runner: 'gmail', script: request, timeoutMs: this.timeoutMs,
-        });
+        return new OutlookError(
+            'TIMEOUT', `gmail run exceeded its ${this.timeoutMs}ms budget and was killed${after}.`, { script: request });
     }
 }
 

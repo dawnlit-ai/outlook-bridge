@@ -15,16 +15,16 @@ function rawEmail(fields = {}) {
 const BACKEND_DEFAULTS = {
     getAccounts: () => [],
     listEmails: () => [],
-    searchInboxByFilter: () => [],
-    readEmailBody: () => rawEmail(),
+    searchInbox: () => [],
+    readEmail: () => rawEmail(),
     readSelectedEmail: () => rawEmail(),
     openEmail: () => undefined,
     sendEmail: () => ({draftEntryId: ''}),
     replyToEmail: () => ({to: '', subject: '', repliedToSender: '', draftEntryId: ''}),
-    listInboxFolders: () => [],
-    moveEmails: () => ({folderPath: '', folderCreated: false, moved: 0, movedEmails: [], failed: []}),
-    deleteEmails: () => ({deleted: 0, emails: [], failed: []}),
-    listDrafts: () => ({account: '', foldersScanned: [], count: 0, truncated: false, drafts: []}),
+    listFolders: () => [],
+    moveEmails: () => ({folderPath: '', folderCreated: false, movedEmails: [], failed: []}),
+    deleteEmails: () => ({emails: [], failed: []}),
+    listDrafts: () => [],
     sendDrafts: () => ({sent: 0, failed: []}),
     deleteDrafts: () => ({deleted: 0, failed: []}),
     saveEmailAttachments: request => request.fileNames.map(fileName => ({
@@ -107,4 +107,15 @@ function tempFileWith(name, contents = 'x') {
     return file;
 }
 
-module.exports = {fakeBackend, rawEmail, captureScripts, tempDir, tempFileWith};
+/** A Gmail bridge over accounts and tokens the test makes up, with no signing in. */
+function gmailBridge(access, options) {
+    const {createBridge} = require('../dist/bridge.js');
+    const {DEFAULT_CONFIG, mergeOptions} = require('../dist/runtime.js');
+    const {gmailBackend} = require('../dist/gmail/index.js');
+    return createBridge(gmailBackend({
+        accessToken: () => 'token',
+        open: () => undefined, ...access
+    }), mergeOptions(DEFAULT_CONFIG, options));
+}
+
+module.exports = {gmailBridge, fakeBackend, rawEmail, captureScripts, tempDir, tempFileWith};

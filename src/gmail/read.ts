@@ -1,9 +1,15 @@
 // Reading a Gmail mailbox: one folder, one email, or the whole Inbox tree.
 import { hasCode, OutlookError } from '../errors';
-import { FolderId, isOutgoingRoot, REPLY_PREFIX, subjectGlobSource } from '../mail';
+import { FolderId, isOutgoingRoot, subjectGlobSource } from '../mail';
 import type { RunBudget } from '../runtime';
-import type { ListEmailsRequest, ListFoldersRequest, RawEmail, SearchRequest } from '../backend';
-import type { EmailLocator, InboxFolderInfo } from '../types';
+import {
+    FOLDER_DEPTH,
+    type ListEmailsRequest,
+    type ListFoldersRequest,
+    type RawEmail,
+    type SearchRequest
+} from '../backend';
+import type { EmailRef, MailFolder } from '../types';
 import { type GmailAccess, GmailSession, QUOTA_COST } from './client';
 import { findFolder, folderOf, type GmailFolder, inboxOf, isNamed, readFolders } from './labels';
 import { attachmentNames, bodyText, type GmailMessage, header, recipientsOf, senderOf, stamp } from './message';
@@ -18,7 +24,7 @@ const PAGE = 500;
 /** A session with one of the signed-in mailboxes, under the address it signed in as. */
 export async function openSession(access: GmailAccess, account: string, budget: RunBudget): Promise<GmailSession> {
     const known = (await access.accounts()).find(a => a.toLowerCase() === account.toLowerCase());
-    if (!known) throw new OutlookError('ACCOUNT_NOT_FOUND', `'${account}' isn't signed in to Google.`, { account });
+    if (!known) throw new OutlookError('ACCOUNT_NOT_FOUND', `'${account}' isn't signed in to Google.`);
     return new GmailSession(known, access, budget);
 }
 
@@ -31,7 +37,7 @@ export const MESSAGE_ID = /^[0-9a-f]{14,16}$/i;
  */
 export async function fetchEmail(
     access: GmailAccess,
-    email: EmailLocator,
+    email: EmailRef,
     budget: RunBudget,
 ): Promise<{ session: GmailSession; message: GmailMessage }> {
     if (!MESSAGE_ID.test(email.entryId)) {
@@ -39,7 +45,7 @@ export async function fetchEmail(
     }
     const accounts = await access.accounts();
     const named = accounts.filter(a => a.toLowerCase() === email.storeId?.toLowerCase());
-    let missed: unknown = new OutlookError('ACCOUNT_NOT_FOUND', 'No mailbox is signed in to Google.', { account: email.storeId ?? '' });
+    let missed: unknown = new OutlookError('ACCOUNT_NOT_FOUND', 'No mailbox is signed in to Google.');
     for (const account of named.length > 0 ? named : accounts) {
         const session = await openSession(access, account, budget);
         try {
@@ -172,14 +178,14 @@ export async function fetchAll<T, M>(
 // ── Operations ───────────────────────────────────────────────────────────
 
 /** The folders under the Inbox, or from the top of the mailbox, depth-first. */
-export async function listInboxFolders(access: GmailAccess, request: ListFoldersRequest): Promise<InboxFolderInfo[]> {
+export async function listFolders(access: GmailAccess, request: ListFoldersRequest): Promise<MailFolder[]> {
     const session = await openSession(access, request.account, 'standard');
     const top = await readFolders(session);
     const rows: { folder: GmailFolder; depth: number }[] = [];
     const walk = (parent: GmailFolder, depth: number): void => {
         for (const folder of parent.children) {
             rows.push({ folder, depth });
-            if (depth < request.maxDepth) walk(folder, depth + 1);
+            if (depth < FOLDER_DEPTH) walk(folder, depth + 1);
         }
     };
     walk(request.from === 'mailbox' ? top : inboxOf(top), 1);
@@ -213,7 +219,7 @@ export async function listEmails(access: GmailAccess, request: ListEmailsRequest
         senderEmail: outgoing ? email.to.addresses : email.from.senderEmail,
         receivedTime: email.receivedTime,
         attachmentNames: [...email.attachmentNames],
-        body: email.body.slice(0, request.previewChars),
+        body: request.includeBody ? email.body : '',
     }));
 }
 
@@ -225,16 +231,16 @@ export async function listEmails(access: GmailAccess, request: ListEmailsRequest
  * as an attachment. It would leave mail out without saying so, so it's asked only
  * for the date, and every other test is made here.
  */
-export async function searchInboxByFilter(access: GmailAccess, request: SearchRequest): Promise<RawEmail[]> {
+export async function searchInbox(access: GmailAccess, request: SearchRequest): Promise<RawEmail[]> {
     const session = await openSession(access, request.account, 'scan');
     const cutoff = Date.now() - request.daysBack * DAY_MS;
 
-    // An excluded folder takes its subtree with it; an included one brings only
-    // itself, so the walk passes through the folders above it without reading them.
+    // A named folder brings only itself, so the walk passes through the folders
+    // above it without reading them.
     const folders: GmailFolder[] = [];
     const walk = (folder: GmailFolder): void => {
         if (request.includeFolders.length === 0 || isNamed(folder, request.includeFolders)) folders.push(folder);
-        folder.children.filter(child => !isNamed(child, request.excludeFolders)).forEach(walk);
+        folder.children.forEach(walk);
     };
     walk(inboxOf(await readFolders(session)));
 
@@ -245,17 +251,16 @@ export async function searchInboxByFilter(access: GmailAccess, request: SearchRe
         if (!walkedIn.has(id)) walkedIn.set(id, folders[i]);
     }));
 
-    const matchesSubject = subjectTest(request);
     let ids = [...walkedIn.keys()];
-    if (matchesSubject) {
+    if (request.subjectLike) {
+        const like = new RegExp(subjectGlobSource(request.subjectLike), 'i');
         const read = await fetchAll(session, ids, id => readSubject(session, id));
-        ids = read.filter(({ message: subject }) => matchesSubject(subject)).map(({ item }) => item);
+        ids = read.filter(({ message: subject }) => subject !== '' && like.test(subject)).map(({ item }) => item);
     }
 
     const matches: RawEmail[] = [];
     for (const { item: id, message: email } of await fetchAll(session, ids, id => readWhole(session, id))) {
         if (email.receivedAt < cutoff) continue;
-        if (request.requireAttachment && email.attachmentNames.length === 0) continue;
         matches.push({
             entryId: id,
             storeId: session.account,
@@ -270,23 +275,8 @@ export async function searchInboxByFilter(access: GmailAccess, request: SearchRe
     return matches;
 }
 
-/** The request's tests on a subject as one, or null when it has none. */
-function subjectTest(request: SearchRequest): ((subject: string) => boolean) | null {
-    const { subjectLike, subjectPattern, excludeReplies } = request;
-    if (!subjectLike && !subjectPattern && !excludeReplies) return null;
-    const like = subjectLike ? new RegExp(subjectGlobSource(subjectLike), 'i') : null;
-    // Case never counts, whatever the caller's flags; u and v decide how the pattern parses.
-    const pattern = subjectPattern
-        ? new RegExp(subjectPattern.source, 'i' + subjectPattern.flags.replace(/[^uv]/g, ''))
-        : null;
-    return subject => subject !== ''
-        && (!like || like.test(subject))
-        && (!pattern || pattern.test(subject))
-        && !(excludeReplies && REPLY_PREFIX.test(subject));
-}
-
 /** One email read whole, by id. */
-export async function readEmailBody(access: GmailAccess, email: EmailLocator): Promise<RawEmail> {
+export async function readEmail(access: GmailAccess, email: EmailRef): Promise<RawEmail> {
     const { session, message } = await fetchEmail(access, email, 'quick');
     return {
         entryId: message.id,

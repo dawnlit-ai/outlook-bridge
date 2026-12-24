@@ -66,7 +66,7 @@ const CASES = {
         }),
     },
     replyToEmail: {
-        run: () => outlook.replyToEmail(ACCOUNT, '1263', {
+        run: () => outlook.replyToEmail(ACCOUNT, {entryId: '1263'}, {
             htmlBody: '<p>Thanks — noted.</p>',
             replyAll: true,
             as: 'draft',
@@ -77,47 +77,44 @@ const CASES = {
         responses: ['1263\t2026-08-01 09:30\n'],
     },
     listEmailsNoPreview: {
-        run: () => outlook.listEmails(ACCOUNT, {folder: 'Sent Items', previewChars: 0}),
+        run: () => outlook.listEmails(ACCOUNT, {folder: 'Sent Items', includeBody: false}),
         responses: ['1263\t2026-08-01 09:30\n'],
     },
-    searchInboxByFilter: {
-        run: () => outlook.searchInboxByFilter(ACCOUNT, {
+    searchInbox: {
+        run: () => outlook.searchInbox(ACCOUNT, {
             daysBack: 30,
             subjectLike: '*invoice*',
-            subjectPattern: /invoice\s+\d+/,
-            excludeReplies: true,
-            requireAttachment: true,
         }),
         responses: [row('INBOX' + LS + 'Clients', '1263', 'Invoice 42', '2026-08-01 09:30')],
     },
-    searchInboxByFilterNoBody: {
-        run: () => outlook.searchInboxByFilter(ACCOUNT, {includeBody: false, includeFolders: ['Clients']}),
+    searchInboxNoBody: {
+        run: () => outlook.searchInbox(ACCOUNT, {includeBody: false, includeFolders: ['Clients']}),
         responses: [row('INBOX', '1263', 'Hello', '2026-08-01 09:30')],
     },
     readSelectedEmail: {
         run: () => outlook.readSelectedEmail(),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', '', 'body')],
     },
-    readEmailBody: {
-        run: () => outlook.readEmailBody('1263'),
+    readEmail: {
+        run: () => outlook.readEmail({entryId: '1263'}),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', '', 'body')],
     },
-    openEmail: {run: () => outlook.openEmail('1263')},
-    listInboxFolders: {run: () => outlook.listInboxFolders(ACCOUNT, {maxDepth: 3})},
-    listMailboxFolders: {run: () => outlook.listInboxFolders(ACCOUNT, {maxDepth: 3, from: 'mailbox'})},
+    openEmail: {run: () => outlook.openEmail({entryId: '1263'})},
+    listFolders: {run: () => outlook.listFolders(ACCOUNT)},
+    listMailboxFolders: {run: () => outlook.listFolders(ACCOUNT, {from: 'mailbox'})},
     moveEmails: {
         run: () => outlook.moveEmails(ACCOUNT, ['1263', '1264'], "Clients\\Bob's mail\\2026", {createIfMissing: true}),
-        responses: [row('2', 'true')],
+        responses: [row('true', '1263:1300')],
     },
-    listDrafts: {run: () => outlook.listDrafts(ACCOUNT, {limit: 50, previewChars: 200})},
+    listDrafts: {run: () => outlook.listDrafts(ACCOUNT, {limit: 50})},
     deleteDrafts: {run: () => outlook.deleteDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
     sendDrafts: {run: () => outlook.sendDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
-    deleteEmails: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'], {allowProtected: true})},
+    deleteEmails: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'])},
     deleteEmailsDryRun: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'], {dryRun: true})},
     saveEmailAttachments: {
         // A destDir of its own: with the runner stubbed nothing is saved, and
         // the private directory a call makes by default would be left behind.
-        run: () => outlook.saveEmailAttachments('1263', ['invoice.pdf'], {destDir: tempDir()}),
+        run: () => outlook.saveEmailAttachments({entryId: '1263'}, ['invoice.pdf'], {destDir: tempDir()}),
         responses: [row('1263', 'Subject', 'Name', 'a@example.com', '2026-08-01 09:30', 'invoice.pdf' + LS)],
     },
     listBounces: {
@@ -172,7 +169,7 @@ test('every operation generates its scripts without throwing', async () => {
 });
 
 test('the two-pass readers really do reach their second pass', async () => {
-    for (const name of ['listEmails', 'searchInboxByFilter', 'listBounces', 'readTemplateEmails', 'saveEmailAttachments']) {
+    for (const name of ['listEmails', 'searchInbox', 'listBounces', 'readTemplateEmails', 'saveEmailAttachments']) {
         assert.ok((await scriptsOf(name)).length >= 2, `${name} stopped after one script`);
     }
     assert.equal((await scriptsOf('readBounceReport')).length, 4, 'two folders of bounces, then Sent Items in two passes');
@@ -225,9 +222,9 @@ test('no generated script reads a record field through a nested accessor', async
 test('a Windows EntryID is refused before any script is built', async () => {
     const windowsEntryId = '00000000AABBCCDD1122334455667788';
     for (const call of [
-        () => outlook.readEmailBody(windowsEntryId),
-        () => outlook.openEmail(windowsEntryId),
-        () => outlook.replyToEmail(ACCOUNT, windowsEntryId, {htmlBody: '<p>x</p>'}),
+        () => outlook.readEmail({entryId: windowsEntryId}),
+        () => outlook.openEmail({entryId: windowsEntryId}),
+        () => outlook.replyToEmail(ACCOUNT, {entryId: windowsEntryId}, {htmlBody: '<p>x</p>'}),
     ]) {
         const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], call);
         assert.equal(error.code, 'INVALID_REQUEST');
@@ -239,7 +236,7 @@ test('a Windows EntryID is refused before any script is built', async () => {
 test('a batch reports an unusable id beside the others rather than discarding them', async () => {
     const {error} = await captureScripts(macRun, ['runOsaScript'], async () => {
         const result = await outlook.moveEmails(ACCOUNT, ['not-a-mac-id'], 'Archive');
-        assert.equal(result.moved, 0);
+        assert.deepEqual(result.movedEmails, []);
         assert.deepEqual(result.failed.map(f => f.entryId), ['not-a-mac-id']);
     });
     assert.equal(error, undefined);

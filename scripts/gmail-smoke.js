@@ -19,8 +19,9 @@ const readline = require('node:readline');
 const {setTimeout: sleep} = require('node:timers/promises');
 const {parseArgs} = require('node:util');
 
-const {createGmailBridge, createGmailSignIn, parseGoogleClient} = require('../dist/index.js');
+const {createGmailBridge, parseGoogleClient} = require('../dist/index.js');
 const {composeMessage} = require('../dist/gmail/compose.js');
+const {createGmailSignIn} = require('../dist/gmail/signIn.js');
 
 /** The run's name, a word of its own in every subject so that Gmail's search finds it. */
 const RUN = `smoke${Date.now().toString(36)}`;
@@ -154,7 +155,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
     const draftOf = (id, format) => gmail(`drafts/${encodeURIComponent(id)}?format=${format}`).then(draft => draft.message);
     /** Whether Drafts comes to have this draft in it, or with `gone`, to have it no more. */
     const inDrafts = (id, {gone = false} = {}) => eventually(async () =>
-        (await bridge.listDrafts(mailbox)).drafts.some(d => d.entryId === id) !== gone, SETTLE_MS);
+        (await bridge.listDrafts(mailbox, {includeBody: false})).some(d => d.entryId === id) !== gone, SETTLE_MS);
     const threadOf = async email => (await gmail(`messages/${email.entryId}?format=minimal`)).threadId;
 
     console.log('\nSending and replying');
@@ -175,7 +176,7 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         return received;
     });
     if (email) await check('its text and its attachment come in whole', async () => {
-        const {body, attachmentNames} = await bridge.readEmailBody(email);
+        const {body, attachmentNames} = await bridge.readEmail(email);
         assert.ok(body.includes('Rate: $900 & fuel\n\n王芳'), `Its text came in as ${JSON.stringify(body)}`);
         assert.deepEqual(attachmentNames, [path.basename(file)]);
         const [saved] = await bridge.saveEmailAttachments(email, [path.basename(file)], {destDir: path.join(dir, 'saved')});
@@ -235,9 +236,9 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
         console.log('\nFiling');
         /** File the email, and say which labels Gmail then has on it, by name. */
         const moveTo = async folder => {
-            const {moved, failed: refused, folderCreated, folderPath} =
+            const {movedEmails, failed: refused, folderCreated, folderPath} =
                 await bridge.moveEmails(mailbox, [email.entryId], folder, {createIfMissing: true});
-            assert.deepEqual([moved, refused], [1, []]);
+            assert.deepEqual([movedEmails.length, refused], [1, []]);
             const names = new Map((await gmail('labels')).labels.map(({id, name}) => [id, name]));
             const {labelIds = []} = await gmail(`messages/${email.entryId}?format=minimal`);
             const labels = labelIds.map(id => names.get(id)).filter(name => name === 'INBOX' || name?.includes(RUN));
@@ -271,30 +272,32 @@ async function runChecks({mailbox, bridge, gmail, dir}) {
 
     if (email) {
         console.log('\nDeleting');
-        await check('received mail goes to Trash, and only when that is allowed', async () => {
-            const refused = await bridge.deleteEmails(mailbox, [email.entryId]);
-            assert.deepEqual([refused.deleted, refused.failed.length], [0, 1]);
-            assert.equal((await bridge.deleteEmails(mailbox, [email.entryId], {allowProtected: true})).deleted, 1);
-            assert.ok((await gmail(`messages/${email.entryId}?format=minimal`)).labelIds.includes('TRASH'), 'It is not in Trash.');
+        await check('a dry run says what would go to Trash, and only the real one puts it there', async () => {
+            const inTrash = async () => (await gmail(`messages/${email.entryId}?format=minimal`)).labelIds.includes('TRASH');
+            const tried = await bridge.deleteEmails(mailbox, [email.entryId], {dryRun: true});
+            assert.deepEqual([tried.emails.map(e => e.subject), tried.failed], [[first], []]);
+            assert.ok(!await inTrash(), 'The dry run put it in Trash.');
+            assert.equal((await bridge.deleteEmails(mailbox, [email.entryId])).emails.length, 1);
+            assert.ok(await inTrash(), 'It is not in Trash.');
         });
     }
 }
 
 /** Put what this run made in Trash, and take its labels off. */
 async function clearUp({mailbox, bridge, gmail}) {
-    const {drafts} = await bridge.listDrafts(mailbox, {limit: 1_000, previewChars: 0});
+    const drafts = await bridge.listDrafts(mailbox, {includeBody: false});
     const ownDrafts = drafts.filter(d => d.subject.includes(RUN)).map(d => d.entryId);
     const binned = await bridge.deleteDrafts(mailbox, ownDrafts);
     // Found by the run's name, as one that came in late was never seen above.
     const {messages = []} = await gmail(`messages?q=${RUN}&maxResults=100`);
-    const deleted = await bridge.deleteEmails(mailbox, messages.map(m => m.id), {allowProtected: true});
+    const deleted = await bridge.deleteEmails(mailbox, messages.map(m => m.id));
     const own = (await gmail('labels')).labels.filter(l => l.type !== 'system' && l.name.includes(FOLDER));
     // The deepest first: a label may not go while others sit in it.
     for (const {id} of own.sort((a, b) => b.name.length - a.name.length)) await gmail(`labels/${id}`, {method: 'DELETE'});
     const left = binned.failed.length + deleted.failed.length;
     if (left > 0) throw new Error(`${left} of its emails would not go to Trash.`);
     const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
-    console.log(`\nCleared up: ${count(binned.deleted + deleted.deleted, 'email')} in Trash, drafts included, and ${count(own.length, 'label')} removed.`);
+    console.log(`\nCleared up: ${count(binned.deleted + deleted.emails.length, 'email')} in Trash, drafts included, and ${count(own.length, 'label')} removed.`);
 }
 
 async function main() {
@@ -302,7 +305,7 @@ async function main() {
     // A failure, until it has got to its end.
     process.exitCode = 1;
     const signIns = new Map();
-    const google = createGmailSignIn({
+    const app = {
         appName: 'the outlook-bridge smoke test',
         client: () => client,
         store: {
@@ -311,22 +314,24 @@ async function main() {
             remove: address => void signIns.delete(address.toLowerCase()),
         },
         open: openInBrowser,
-    });
+    };
+    const bridge = createGmailBridge(app);
     process.once('SIGINT', () => {
         stop.abort();
-        google.cancelSignIn();
+        bridge.cancelSignIn();
     });
 
     console.log(`This sends two emails from ${mailbox} to itself, and files, drafts and deletes a few more it makes there.`);
     console.log(`All of them have ${RUN} in the subject. Sign in to ${mailbox} in the browser window that opens.`);
-    await google.signIn(mailbox);
+    await bridge.signIn(mailbox);
 
     /** Gmail's own answer, for what the bridge doesn't say: an email's thread, labels and headers. */
+    const {access} = createGmailSignIn(app);
     const gmail = async (route, {method = 'GET', body} = {}) => {
         const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${route}`, {
             method,
             headers: {
-                Authorization: `Bearer ${await google.accessToken(mailbox)}`,
+                Authorization: `Bearer ${await access.accessToken(mailbox)}`,
                 ...(body ? {'Content-Type': 'application/json'} : {}),
             },
             body: body && JSON.stringify(body),
@@ -338,11 +343,11 @@ async function main() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gmail-smoke-'));
     let cleared = true;
     try {
-        await runChecks({mailbox, bridge: createGmailBridge(google, {signal: stop.signal}), gmail, dir});
+        await runChecks({mailbox, bridge: bridge.withOptions({signal: stop.signal}), gmail, dir});
     } finally {
         fs.rmSync(dir, {recursive: true, force: true});
         try {
-            await clearUp({mailbox, bridge: createGmailBridge(google), gmail});
+            await clearUp({mailbox, bridge, gmail});
         } catch (error) {
             cleared = false;
             console.log(`\nIt couldn't clear up: ${error.message}`);

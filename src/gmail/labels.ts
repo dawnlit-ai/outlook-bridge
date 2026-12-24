@@ -126,11 +126,6 @@ export function inboxOf(top: GmailFolder): GmailFolder {
     return top.children.find(f => f.rootId === FolderId.Inbox)!;
 }
 
-/** Whether an email with these labels is in `folder` or one below it. */
-export function isUnder(folder: GmailFolder, labelIds: readonly string[]): boolean {
-    return (!!folder.labelId && labelIds.includes(folder.labelId)) || folder.children.some(child => isUnder(child, labelIds));
-}
-
 /**
  * The one folder an email with these labels counts as being in: Trash and Spam before
  * any other, then the first a walk from the Inbox reaches, as a search reports it.

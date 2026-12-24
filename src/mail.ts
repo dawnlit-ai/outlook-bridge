@@ -54,22 +54,6 @@ const INBOX_REF: Readonly<MailFolderRef> = Object.freeze({
 });
 
 /**
- * Roots whose contents are received or sent mail rather than working state —
- * what `deleteEmails` refuses to touch, subfolders included, unless
- * allowed. Matched by id on both platforms, as every role is.
- */
-export const PROTECTED_ROOTS: readonly number[] = Object.freeze([FolderId.Inbox, FolderId.SentMail]);
-
-/**
- * Why `deleteEmails` refuses an item, worded once for every backend. It names the
- * folder, as a wrong id shows by where it led. The folder arrives as a string so
- * the Windows script can build the same sentence from a PowerShell variable.
- */
-export function protectedMailMessage(folderPath: string): string {
-    return `received or sent mail, in ${folderPath} - pass allowProtected to delete it`;
-}
-
-/**
  * Roots whose items are outgoing mail, which carries a sent time where incoming
  * mail carries a received one — so a date filter has to know which it's on.
  */
@@ -97,11 +81,6 @@ export const NON_INCOMING_ROOTS: readonly number[] = Object.freeze([
 /**
  * Subject prefixes that mark a reply or a forward.
  *
- * Kept as a pattern SOURCE because it runs in two engines: macOS tests it as a
- * JavaScript RegExp, Windows inside PowerShell's .NET one, and both read every
- * construct used here the same way. Non-ASCII is written as \uXXXX so the
- * generated PowerShell stays plain ASCII.
- *
  * Not only English: mail threaded in Chinese, Japanese or Korean replies under
  * 回复:/返信:/답장: and forwards under 转发:/転送:/전달:, and the European
  * clients use AW:, WG:, SV:, TR:, RV:, ENC: and friends. The colon may be the
@@ -115,10 +94,7 @@ const REPLY_PREFIXES: readonly string[] = [
     '\\uB2F5\\uC7A5', '\\uC804\\uB2EC',
 ];
 
-/** The reply/forward prefixes as one case-insensitive pattern source. */
-export const REPLY_PREFIX_SOURCE =
-    '^\\s*(?:' + REPLY_PREFIXES.join('|') + ')\\s*(?:\\[\\d+\\])?\\s*[:\\uFF1A]';
-export const REPLY_PREFIX = new RegExp(REPLY_PREFIX_SOURCE, 'i');
+export const REPLY_PREFIX = new RegExp('^\\s*(?:' + REPLY_PREFIXES.join('|') + ')\\s*(?:\\[\\d+\\])?\\s*[:\\uFF1A]', 'i');
 
 /**
  * The subject every message in a thread shares: every reply and forward prefix
@@ -166,7 +142,7 @@ function folderSegments(folder: string): string[] {
  * Accepts every shape a person has to hand: a bare name ('Invoices'), a
  * relative path ('Invoices\Paid'), a well-known folder ('Sent Items'), a path
  * under one ('Deleted Items\2026'), and a full path as Outlook writes it:
- * '\\team@example.com\Inbox\Invoices', which listInboxFolders prints, or
+ * '\\team@example.com\Inbox\Invoices', which listFolders prints, or
  * '\\team@example.com\Processed' for a folder beside the Inbox.
  *
  * A full path is read as Outlook reads it, from the top of the mailbox: the

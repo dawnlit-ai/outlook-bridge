@@ -8,7 +8,7 @@
 // count is made a whole number within its documented range, and the platform
 // code only ever receives values of the shape its script templates assume.
 import { OutlookError } from '../errors';
-import type { EmailLocator, EmailRef, Recipients } from '../types';
+import type { EmailRef, Recipients } from '../types';
 
 function describe(value: unknown): string {
     if (value === null) return 'null';
@@ -50,16 +50,6 @@ export function requiredContent(value: unknown, name: string): string {
 export function optionalContent(value: unknown, name: string): string | undefined {
     if (value === undefined || value === null) return undefined;
     return requiredContent(value, name);
-}
-
-/** An optional regular expression. */
-export function optionalRegExp(value: unknown, name: string): RegExp | undefined {
-    if (value === undefined || value === null) return undefined;
-    // Checked by tag rather than instanceof, so a RegExp from another realm passes.
-    if (Object.prototype.toString.call(value) !== '[object RegExp]') {
-        throw new OutlookError('INVALID_REQUEST', `${name} must be a RegExp (got ${describe(value)}).`);
-    }
-    return value as RegExp;
 }
 
 /** An optional string, trimmed; undefined, null and blank all mean "not given". */
@@ -133,15 +123,11 @@ export function entryIdList(value: unknown, name = 'entryIds'): string[] {
     return [...new Set(value.map((id, index) => requiredText(id, `${name}[${index}]`)))];
 }
 
-/** Where an email lives, from an id or anything carrying a locator. */
-export function emailLocator(email: EmailRef | undefined | null, name = 'email'): EmailLocator {
-    if (typeof email === 'string') return { entryId: requiredText(email, name) };
-    if (email && typeof email === 'object') {
-        const entryId = requiredText(email.entryId, `${name}.entryId`);
-        const storeId = optionalText(email.storeId, `${name}.storeId`);
-        return storeId ? { entryId, storeId } : { entryId };
-    }
-    throw new OutlookError('INVALID_REQUEST', `${name} must be an entry id or an object with an entryId (got ${describe(email)}).`);
+/** The two ids that say where an email is, out of whatever carries them. */
+export function emailRef(email: EmailRef | undefined | null, name = 'email'): EmailRef {
+    const { entryId, storeId } = requireObject(email, name);
+    const store = optionalText(storeId, `${name}.storeId`);
+    return { entryId: requiredText(entryId, `${name}.entryId`), ...(store ? { storeId: store } : {}) };
 }
 
 /** A string→string map, e.g. template placeholders. */

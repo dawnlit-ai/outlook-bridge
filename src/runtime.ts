@@ -1,76 +1,43 @@
 // Settings, and the scratch files every run needs.
 //
 // Each operation generates a script and runs it under an interpreter, which
-// leaves a caller four things they cannot otherwise reach: how long a run may
-// take, how much it may print, how to call it off, and what the script actually
-// said. Those are the settings here, and every bridge has its own.
+// leaves a caller two things they cannot otherwise reach: how long a run may
+// take, and how to call it off. Those are the settings here, and every bridge
+// has its own.
 import { AsyncLocalStorage } from 'async_hooks';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { OutlookError, type ScriptRunner } from './errors';
 
-/** One completed script run, handed to the `debug` hook. */
-export interface BridgeDebugEvent {
-    runner: ScriptRunner;
-    /** The script exactly as it ran. */
-    script: string;
-    durationMs: number;
-    /** Present only when the run failed. */
-    error?: string;
-}
-
 export interface BridgeOptions {
     /**
      * Ceiling on every script run, in milliseconds, replacing each operation's
-     * own budget; 0 disables timeouts. Leave unset (or pass null to go back) to
-     * let each operation use a budget sized for its work — a minute for a
-     * lookup, up to five for a mailbox walk or a batch.
+     * own budget; 0 disables timeouts. Left unset, each operation has a budget
+     * sized for its work — a minute for a lookup, up to five for a mailbox walk
+     * or a batch.
      *
      * On Gmail an operation's own budget starts again with each request, so waiting for
      * Google's quota never uses it up. A ceiling set here covers that waiting too.
      */
-    timeoutMs?: number | null;
-    /**
-     * Max bytes a script may print before the run is killed with
-     * OUTPUT_TOO_LARGE. Searches that return whole bodies push against this.
-     * Default 8 MiB.
-     */
-    maxBufferBytes?: number;
-    /** Directory for generated scripts, and for saved attachments when a call
-     *  names no destination. Default: the OS temp directory. */
-    tempDir?: string;
+    timeoutMs?: number;
     /**
      * Cancels in-flight runs: the interpreter is killed and the call rejects
      * with ABORTED. Most useful scoped to the calls it should cancel:
-     * `bridge.withOptions({ signal }).searchInboxByFilter(...)`.
+     * `bridge.withOptions({ signal }).searchInbox(...)`.
      */
     signal?: AbortSignal;
-    /** `true` logs every script to stderr; a function receives each run
-     *  instead. Default: on when OUTLOOK_BRIDGE_DEBUG is set to anything but '' or '0'. */
-    debug?: boolean | ((event: BridgeDebugEvent) => void);
 }
 
 /** The settings a call runs with, every default applied. */
 export interface ResolvedConfig {
     /** undefined = each operation's own budget. */
     readonly timeoutMs: number | undefined;
-    readonly maxBufferBytes: number;
-    readonly tempDir: string;
     readonly signal: AbortSignal | undefined;
-    readonly debug: boolean | ((event: BridgeDebugEvent) => void);
 }
 
-const envDebug = process.env.OUTLOOK_BRIDGE_DEBUG;
-
 /** The settings a bridge starts from. */
-export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({
-    timeoutMs: undefined,
-    maxBufferBytes: 8 * 1024 * 1024,
-    tempDir: os.tmpdir(),
-    signal: undefined,
-    debug: !!envDebug && envDebug !== '0',
-});
+export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({ timeoutMs: undefined, signal: undefined });
 
 /**
  * A bridge's settings, scoped to an async call tree.
@@ -83,23 +50,15 @@ export const DEFAULT_CONFIG: ResolvedConfig = Object.freeze({
  */
 const scoped = new AsyncLocalStorage<ResolvedConfig>();
 
-/** Caller options merged over a base; keys left out keep the base's value. */
-export function mergeOptions(base: ResolvedConfig, options: BridgeOptions = {}): ResolvedConfig {
-    const next = { ...base };
-    if (options.timeoutMs === null) next.timeoutMs = undefined;
-    else if (options.timeoutMs !== undefined) next.timeoutMs = nonNegative(options.timeoutMs, 'timeoutMs');
-    if (options.maxBufferBytes !== undefined) next.maxBufferBytes = Math.max(1, nonNegative(options.maxBufferBytes, 'maxBufferBytes'));
-    if (options.tempDir !== undefined) next.tempDir = options.tempDir;
-    if (options.signal !== undefined) next.signal = options.signal;
-    if (options.debug !== undefined) next.debug = options.debug;
-    return next;
-}
-
-function nonNegative(value: number, name: string): number {
-    if (typeof value !== 'number' || Number.isNaN(value)) {
-        throw new OutlookError('INVALID_REQUEST', `${name} must be a number (got ${String(value)}).`);
+/** Caller options over a base. A timeout takes the base's place; a signal is heeded beside the base's. */
+export function mergeOptions(base: ResolvedConfig, { timeoutMs, signal }: BridgeOptions = {}): ResolvedConfig {
+    if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs))) {
+        throw new OutlookError('INVALID_REQUEST', `timeoutMs must be a number (got ${String(timeoutMs)}).`);
     }
-    return Math.max(0, Math.floor(value));
+    return {
+        timeoutMs: timeoutMs === undefined ? base.timeoutMs : Math.max(0, Math.floor(timeoutMs)),
+        signal: signal && base.signal ? AbortSignal.any([base.signal, signal]) : signal ?? base.signal,
+    };
 }
 
 /** The settings in force for the current call: those of the bridge it was made on. */
@@ -135,26 +94,24 @@ export function timeoutFor(budget: RunBudget): number {
     return getConfig().timeoutMs ?? RUN_BUDGETS[budget];
 }
 
-/** Report one finished run to the configured debug hook. */
-export function reportRun(event: BridgeDebugEvent): void {
-    const { debug } = getConfig();
-    if (!debug) return;
-    if (typeof debug === 'function') {
-        debug(event);
-        return;
-    }
-    const outcome = event.error ? `FAILED: ${event.error}` : 'ok';
-    process.stderr.write(`[outlook-bridge] ${event.runner} ${event.durationMs}ms ${outcome}\n${event.script}\n`);
+const envDebug = process.env.OUTLOOK_BRIDGE_DEBUG;
+const DEBUG = !!envDebug && envDebug !== '0';
+
+/** Log one finished run to stderr, when OUTLOOK_BRIDGE_DEBUG asks for it. */
+export function reportRun(run: { runner: ScriptRunner; script: string; durationMs: number; error?: string }): void {
+    if (!DEBUG) return;
+    const outcome = run.error ? `FAILED: ${run.error}` : 'ok';
+    process.stderr.write(`[outlook-bridge] ${run.runner} ${run.durationMs}ms ${outcome}\n${run.script}\n`);
 }
 
 /**
- * A scratch-file path in the configured temp directory. The random part
+ * A scratch-file path in the temp directory. The random part
  * matters: two concurrent calls in the same millisecond would otherwise pick the
  * same name and overwrite each other's script mid-run.
  */
 export function tempFile(kind: string, extension: string): string {
     const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    return path.join(getConfig().tempDir, `outlook-bridge-${kind}-${unique}.${extension}`);
+    return path.join(os.tmpdir(), `outlook-bridge-${kind}-${unique}.${extension}`);
 }
 
 /** Delete a scratch file, ignoring one that is already gone. */
@@ -193,7 +150,7 @@ export function attachmentDestination(destDir?: string): AttachmentDestination {
             },
         };
     }
-    const dir = fs.mkdtempSync(path.join(getConfig().tempDir, 'outlook-bridge-attachments-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'outlook-bridge-attachments-'));
     return { dir, discardIfUnused: () => removeIfEmpty(dir) };
 }
 
