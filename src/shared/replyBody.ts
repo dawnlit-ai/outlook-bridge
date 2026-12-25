@@ -2,25 +2,24 @@
 // placeholders and a signature.
 import { composeTemplateBody, findTokens, replaceToken } from '../templateBody';
 import { OutlookError } from '../errors';
-import type { ReadTemplatesRequest } from '../backend';
-import type { TemplateFolderResult } from '../types';
+import type { ListTemplatesRequest } from '../backend';
+import type { ComposeParams, TemplateEmail } from '../types';
+import { TEMPLATE_FOLDER } from './templateLimits';
 
 export interface ReplyBodyDeps {
-    readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult>;
+    listTemplates(request: ListTemplatesRequest): Promise<TemplateEmail[]>;
 
     readSignatureHtml(name: string): Promise<string>;
 
     listSignatures(): Promise<string[]>;
 }
 
-/** A reply's or a new email's content, already checked. */
+/** A reply's or a new email's content, already checked: a template, or HTML of the caller's own. */
 export interface ReplyContent {
     readonly account: string;
-    readonly htmlBody?: string;
-    readonly templateSubject?: string;
-    readonly templateFolder: string;
-    readonly templateSection?: string;
-    readonly templatePlaceholders?: Readonly<Record<string, string>>;
+    readonly htmlBody: string;
+    /** Used in place of `htmlBody`. */
+    readonly template?: ComposeParams['template'];
     readonly signatureName?: string;
 }
 
@@ -37,47 +36,32 @@ export function innerBodyHtml(html: string): string {
     return (end >= start ? html.slice(start, end) : html).trim();
 }
 
-/**
- * Filtered by subject in the platform's script: every template's full body would
- * otherwise cross stdout, and a folder of Word-sized ones overruns the output limit.
- */
-async function resolveTemplateHtml(
-    deps: ReplyBodyDeps,
-    account: string,
-    folder: string,
-    subject: string,
-): Promise<string> {
-    const result = await deps.readTemplateEmails({ account, folder, limit: 50, includeBody: true, subject });
-    if (!result.folderFound) {
-        const folders = result.availableFolders.join(', ') || '(none)';
-        throw new OutlookError('NOT_FOUND', `Template folder '${folder}' not found in ${account}. Top-level folders: ${folders}.`, { kind: 'folder' });
+/** The newest, when the mailbox has several with this subject. */
+async function resolveTemplateHtml(deps: ReplyBodyDeps, account: string, subject: string): Promise<string> {
+    const [template] = await deps.listTemplates({ account, subject });
+    if (!template) {
+        const names = (await deps.listTemplates({ account })).map(t => t.subject).filter(Boolean).join(', ') || '(none)';
+        throw new OutlookError('NOT_FOUND', `Template '${subject}' not found in ${account}'s ${TEMPLATE_FOLDER} folder. Templates there: ${names}.`, { kind: 'template' });
     }
-    const wanted = subject.trim().toLowerCase();
-    const match = result.templates.find(t => t.subject.trim().toLowerCase() === wanted);
-    if (!match) {
-        // That read was filtered, so the alternatives take another, without bodies.
-        const all = await deps.readTemplateEmails({ account, folder, limit: 200, includeBody: false });
-        const names = all.templates.map(t => t.subject).filter(Boolean).join(', ') || '(none)';
-        throw new OutlookError('NOT_FOUND', `Template '${subject}' not found in '${folder}'. Templates there: ${names}.`, { kind: 'template' });
-    }
-    if (match.htmlBody.trim() === '') {
+    if (template.htmlBody.trim() === '') {
         throw new OutlookError('NOT_FOUND', `Template '${subject}' has an empty HTML body.`, { kind: 'template' });
     }
-    return match.htmlBody;
+    return template.htmlBody;
 }
 
 const SIGNATURE_TOKEN = '{{SIGNATURE}}';
 
-export async function resolveSignatureHtml(
+/** The signature as it is kept, which can be a whole document. */
+export async function readSignature(
     deps: Pick<ReplyBodyDeps, 'readSignatureHtml' | 'listSignatures'>,
     name: string,
 ): Promise<string> {
-    const signatureHtml = await deps.readSignatureHtml(name);
-    if (signatureHtml.trim() === '') {
+    const html = await deps.readSignatureHtml(name);
+    if (html.trim() === '') {
         const available = (await deps.listSignatures()).join(', ') || '(none)';
         throw new OutlookError('NOT_FOUND', `Signature '${name}' not found. The ones there are: ${available}.`, { kind: 'signature' });
     }
-    return innerBodyHtml(signatureHtml);
+    return html;
 }
 
 function asksForSignature(html: string): boolean {
@@ -85,7 +69,7 @@ function asksForSignature(html: string): boolean {
 }
 
 /** Sign a body: in its `{{SIGNATURE}}`, or else at the end, inside `</body>` if there is one. */
-export function placeSignature(html: string, signature: string): string {
+function placeSignature(html: string, signature: string): string {
     if (asksForSignature(html)) return replaceToken(html, SIGNATURE_TOKEN, signature);
     const block = `<br>${signature}`;
     const close = html.toLowerCase().lastIndexOf('</body');
@@ -94,50 +78,28 @@ export function placeSignature(html: string, signature: string): string {
 
 /**
  * A new email keeps its whole document, `<head>` styles included; a reply gets only what
- * is inside `<body>`. A template always goes through composition, even with nothing to
- * fill, so that a stray [[SECTION]] marker is caught rather than mailed.
+ * is inside `<body>`, to go above the quoted original.
+ *
+ * A template always goes through composition, even with nothing to fill, so that a stray
+ * [[SECTION]] marker is caught rather than mailed. In HTML of the caller's own, any `{{…}}`
+ * but the signature's is their text.
  */
-async function composeBody(content: ReplyContent, deps: ReplyBodyDeps, kind: 'reply' | 'email'): Promise<string> {
-    let html = content.htmlBody;
-    let fromTemplate = false;
-    if ((!html || html.trim() === '') && content.templateSubject) {
-        html = await resolveTemplateHtml(deps, content.account, content.templateFolder, content.templateSubject);
-        fromTemplate = true;
-    }
-    if (!html || html.trim() === '') {
-        // A new email gets here only with a section or placeholders, and no body to use them in.
-        throw new OutlookError('INVALID_REQUEST', kind === 'reply'
-            ? 'A reply needs either htmlBody or templateSubject.'
-            : 'An email with templateSection or templatePlaceholders needs either htmlBody or templateSubject.');
-    }
-
-    // In its placeholder, the signature is filled with the others, so that one in a
-    // dropped section goes with it.
-    let placeholders = content.templatePlaceholders;
-    const signature = content.signatureName ? await resolveSignatureHtml(deps, content.signatureName) : '';
-    const signatureInPlace = signature !== '' && asksForSignature(html);
-    if (signatureInPlace) placeholders = { ...placeholders, SIGNATURE: signature };
-
-    const hasPlaceholders = !!placeholders && Object.keys(placeholders).length > 0;
-    if (fromTemplate || content.templateSection || hasPlaceholders) {
+export async function composeHtml(content: ReplyContent, deps: ReplyBodyDeps, kind: 'reply' | 'email'): Promise<string> {
+    const { account, template, signatureName } = content;
+    let html = template ? await resolveTemplateHtml(deps, account, template.subject) : content.htmlBody;
+    const signature = signatureName ? innerBodyHtml(await readSignature(deps, signatureName)) : '';
+    // In a template's placeholder, the signature is filled with the others, so that one in
+    // a dropped section goes with it.
+    const inTemplate = !!template && signature !== '' && asksForSignature(html);
+    if (template) {
         html = composeTemplateBody(html, {
-            section: content.templateSection,
-            placeholders,
-            label: content.templateSubject,
+            section: template.section,
+            placeholders: inTemplate ? { ...template.placeholders, SIGNATURE: signature } : template.placeholders,
+            label: template.subject,
         });
     }
     const body = kind === 'email' ? html : innerBodyHtml(html);
-    return signature !== '' && !signatureInPlace ? placeSignature(body, signature) : body;
-}
-
-/** To go above the quoted original, so without its document wrapper. */
-export function composeReplyHtml(content: ReplyContent, deps: ReplyBodyDeps): Promise<string> {
-    return composeBody(content, deps, 'reply');
-}
-
-/** A new email's whole document. */
-export function composeEmailHtml(content: ReplyContent, deps: ReplyBodyDeps): Promise<string> {
-    return composeBody(content, deps, 'email');
+    return signature === '' || inTemplate ? body : placeSignature(body, signature);
 }
 
 /**

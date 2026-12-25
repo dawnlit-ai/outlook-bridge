@@ -119,12 +119,11 @@ function probeCases() {
         },
         searchInbox: {
             run: () => outlook.searchInbox(PROBE, {
-                subjectLike: `*${PROBE}*`, includeFolders: [PROBE],
+                subjectLike: `*${PROBE}*`, includeFolders: [PROBE, `\\\\someone\\${PROBE}\\${PROBE}`],
             }),
             responses: [row('INBOX', '1263', PROBE, '2026-08-01 09:30')],
         },
         listFolders: {run: () => outlook.listFolders(PROBE)},
-        listMailboxFolders: {run: () => outlook.listFolders(PROBE, {from: 'mailbox'})},
         moveEmails: {
             run: () => outlook.moveEmails(PROBE, ['1263'], `Clients\\${PROBE}`, {createIfMissing: true}),
             responses: [row('true', '1263:1300')],
@@ -149,13 +148,13 @@ function probeCases() {
             // Nothing in the Inbox or Deleted Items, then what was sent.
             responses: ['', '', row('1263', PROBE, '2026-08-01 09:30')],
         },
-        readSignatureHtml: {run: () => outlook.readSignatureHtml(PROBE)},
-        readTemplateEmails: {
-            run: () => outlook.readTemplateEmails(PROBE, {folder: PROBE, subject: PROBE}),
-            responses: [row('1', 'Templates') + row('1263', PROBE, '2026-08-01 09:30')],
+        readSignatureHtml: {run: () => outlook.readSignatureHtml(PROBE), responses: ['<b>Jo</b>']},
+        listTemplates: {
+            run: () => outlook.listTemplates(PROBE, PROBE),
+            responses: [row('1263', PROBE, '2026-08-01 09:30')],
         },
-        saveTemplateEmail: {
-            run: () => outlook.saveTemplateEmail(PROBE, {subject: PROBE, folder: PROBE, htmlBody: `<p>${PROBE}</p>`}),
+        saveTemplate: {
+            run: () => outlook.saveTemplate(PROBE, {subject: PROBE, htmlBody: `<p>${PROBE}</p>`}),
             responses: [row('Templates', 'false')],
         },
     };
@@ -320,17 +319,39 @@ test('searchInbox rebuilds each folder path and drops what the details deny', as
     assert.deepEqual(matches[0].attachmentNames, ['inv.pdf']);
 });
 
-test('searchInbox reads the Inbox root when it is one of the folders named, as on Windows', async () => {
-    for (const filter of [{}, {includeFolders: ['Inbox']}, {includeFolders: ['Clients']}]) {
+test('searchInbox compares whole paths, so that a folder is not taken for another of its name', async () => {
+    const wanted = async includeFolders => {
         const {
             scripts,
             error
-        } = await captureScripts(macRun, ['runOsaScript'], () => outlook.searchInbox(ACCOUNT, filter));
+        } = await captureScripts(macRun, ['runOsaScript'], () => outlook.searchInbox(ACCOUNT, {includeFolders}));
         if (error) throw error;
         // Decided in the script: only Outlook knows what this mailbox calls its Inbox.
-        assert.match(scripts[0], /set rootScope to \(count of onlyNames\) is 0\s+try\s+if onlyNames contains rootName then set rootScope to true/);
-        assert.match(scripts[0], /return my scanFolder\(rootInbox, rootName, cutoff, skipIds, onlyNames, rootScope\)/);
-    }
+        assert.match(scripts[0], /set childPath to thePath & \(character id 29\) & childName\s+set childScope to \(count of onlyPaths\) is 0 or onlyPaths contains childPath/);
+        assert.match(scripts[0], /set rootScope to \(count of onlyPaths\) is 0 or onlyPaths contains rootName/);
+        return /set onlyPaths to \{(.*)\}/.exec(scripts[0])[1].replaceAll(' & (character id 29) & ', '|');
+    };
+    assert.equal(await wanted([]), '', 'none named is every folder');
+    assert.equal(await wanted(['Clients\\2026', 'Inbox']), 'rootName|"Clients"|"2026", rootName');
+    assert.equal(await wanted([`\\\\${ACCOUNT}\\Inbox\\Clients`]), 'rootName|"Clients"');
+    assert.equal(await wanted([`\\\\${ACCOUNT}\\Posteingang\\Kunden`]), '"Posteingang"|"Kunden"', 'an Inbox by a name of its own');
+});
+
+test('listFolders gives the Inbox and what is under it first, then the rest of the mailbox', async () => {
+    let folders;
+    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], async () => {
+        folders = await outlook.listFolders(ACCOUNT);
+    }, [row('Inbox', 'Inbox', '12', '1') + row('Clients', `Inbox${LS}Clients`, '3', '2') + row('Archive', 'Archive', '0', '1')]);
+    if (error) throw error;
+    assert.deepEqual(folders, [
+        {name: 'Inbox', folderPath: '\\\\someone@example.com\\Inbox', itemCount: 12, depth: 1},
+        {name: 'Clients', folderPath: '\\\\someone@example.com\\Inbox\\Clients', itemCount: 3, depth: 2},
+        {name: 'Archive', folderPath: '\\\\someone@example.com\\Archive', itemCount: 0, depth: 1},
+    ]);
+    const [script] = scripts;
+    const main = script.slice(script.indexOf('end walkFolder'));
+    assert.ok(main.indexOf('my walkFolder(theInbox, 1, "")') < main.indexOf('repeat with f in topFolders'));
+    assert.match(main, /if not isInbox then set out to out & \(my walkFolder\(f, 1, ""\)\)/, 'and the Inbox only once');
 });
 
 test('searchInbox never walks into a root that holds no incoming mail', async () => {
@@ -345,15 +366,12 @@ test('searchInbox never walks into a root that holds no incoming mail', async ()
     }
 });
 
-test('listDrafts sorts newest first, and cuts to the limit after that', async () => {
-    const result = await decode(() => outlook.listDrafts(ACCOUNT, {limit: 1}), [
+test('listDrafts gives every draft, newest first, as it was written', async () => {
+    const [newer, older] = await decode(() => outlook.listDrafts(ACCOUNT), [
         row('1', 'Older', 'Jo Doe', 'jo@x.com', '  spaced   body  ', '2', '2026-08-01 09:30') +
         row('2', 'Newer', 'Al Roe', 'al@x.com', 'b', '0', '2026-08-03 09:30'),
     ]);
-    assert.deepEqual(result.map(d => d.entryId), ['2']);
-    const [older] = await decode(() => outlook.listDrafts(ACCOUNT), [
-        row('1', 'Older', 'Jo Doe', 'jo@x.com', '  spaced   body  ', '2', '2026-08-01 09:30'),
-    ]);
+    assert.deepEqual([newer.entryId, older.entryId], ['2', '1']);
     assert.deepEqual([older.body, older.quoted], ['  spaced   body  ', ''], 'as it was written');
     assert.equal(older.hasAttachments, true);
     assert.deepEqual(older.toEmails, ['jo@x.com']);
@@ -753,35 +771,45 @@ test('a folder whose headers cannot be read still classifies on sender and subje
     assert.deepEqual(bounces.map(b => b.matchedReason), ['From mail-delivery system']);
 });
 
-test('readTemplateEmails reports a missing folder with the folders there are', async () => {
-    const result = await decode(() => outlook.readTemplateEmails(ACCOUNT), [
-        row('0', `Inbox${LS}Archive`),
-    ]);
-    assert.equal(result.folderFound, false);
-    assert.deepEqual(result.availableFolders, ['Inbox', 'Archive']);
-    assert.deepEqual(result.templates, []);
+test('listTemplates fails for a mailbox with no template folder, naming the folders there are', async () => {
+    const {
+        scripts: [script],
+        error
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.listTemplates(ACCOUNT));
+    if (error) throw error;
+    assert.match(script, /set theFolder to my findFolderByName\(rootFolder, "Templates", 3\)/);
+    assert.match(script, /if theFolder is missing value then[^]+?error "\[outlook-bridge:NOT_FOUND:folder\] There is no Templates folder in someone@example\.com\. Top-level folders: " & my joinList\(names, ", "\)\s+end if/);
 });
 
-test('readTemplateEmails reports the whole path of a folder found below the top level', async () => {
-    const result = await decode(() => outlook.readTemplateEmails(ACCOUNT, {folder: 'Templates'}), [
-        row('1', `Templates${LS}Work${LS}Inbox`),
-    ]);
-    assert.equal(result.folderFound, true);
-    assert.equal(result.folderPath, '\\\\someone@example.com\\Inbox\\Work\\Templates', 'as Windows FolderPath reports it');
-});
-
-test('readTemplateEmails strips embedded images and reports the markers a template uses', async () => {
+test('listTemplates gives every template, newest first, without its embedded images and with the markers it uses', async () => {
     const html = '<html><body><p>Hi {{NAME}}</p><img src="cid:logo123" width="10"><IMG SRC="CID:seal"><p>[[QUOTE]]body[[/QUOTE]]</p></body></html>';
-    const result = await decode(() => outlook.readTemplateEmails(ACCOUNT, {subject: 'Rate reply'}), [
-        row('1', 'Templates') + row('10', ' Rate reply ', '2026-08-01 09:30') + row('11', 'Other', '2026-08-02 09:30'),
-        row('10', html),
+    const index = row('10', ' Rate reply ', '2026-08-01 09:30') + row('11', 'Other', '2026-08-02 09:30');
+    const all = await decode(() => outlook.listTemplates(ACCOUNT), [index, row('10', html) + row('11', '<p>x</p>')]);
+    assert.deepEqual(all, [
+        {
+            entryId: '11',
+            subject: 'Other',
+            htmlBody: '<p>x</p>',
+            sections: [],
+            placeholders: [],
+            lastModified: '2026-08-02 09:30'
+        },
+        {
+            entryId: '10',
+            subject: 'Rate reply',
+            lastModified: '2026-08-01 09:30',
+            sections: ['QUOTE'],
+            placeholders: ['NAME'],
+            // An embedded image would show as a broken placeholder.
+            htmlBody: '<html><body><p>Hi {{NAME}}</p><p>[[QUOTE]]body[[/QUOTE]]</p></body></html>',
+        },
     ]);
-    assert.equal(result.folderFound, true);
-    assert.equal(result.folderPath, '\\\\someone@example.com\\Templates');
-    assert.deepEqual(result.templates.map(t => t.subject), ['Rate reply'], 'the subject filter picks one');
-    assert.doesNotMatch(result.templates[0].htmlBody, /cid:/i, 'an embedded image would show as a broken placeholder');
-    assert.deepEqual(result.templates[0].placeholders, ['NAME']);
-    assert.deepEqual(result.templates[0].sections, ['QUOTE']);
+    const {
+        scripts,
+        error
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.listTemplates(ACCOUNT, 'rate REPLY'), [index]);
+    if (error) throw error;
+    assert.match(scripts[1], /repeat with theId in \{10\}/, 'only the body of the one asked for is read');
 });
 
 test('replyToEmail reports the addresses the reply actually resolved to', async () => {
@@ -869,7 +897,19 @@ test('an unnamed attachment keeps its place, so the attachment saved is the one 
     assert.match(scripts[1], /save \(item 2 of attachments of theMsg\)/, 'item 1 is the unnamed inline image');
 
     const email = await decode(() => outlook.readEmail({entryId: '1263'}), [detail]);
-    assert.deepEqual(email.attachmentNames, ['', 'invoice.pdf'], 'an unnamed attachment is still listed, as on Windows');
+    assert.deepEqual(email.attachmentNames, ['invoice.pdf'], 'and it is left out of the names, as it can\'t be asked for by one');
+});
+
+test('two attachments with one name are both saved, under names of their own', async () => {
+    const destDir = tempDir('ob-mac-att-');
+    const detail = row('1263', 'Subject', 'Jo Doe', 'jo@x.com', '2026-08-01 09:30', names('HBL.pdf', 'HBL.pdf'));
+    let saved;
+    const {scripts, error} = await captureScripts(macRun, ['runOsaScript'], async () => {
+        saved = await outlook.saveEmailAttachments({entryId: '1263'}, ['HBL.pdf', 'HBL.pdf'], {destDir});
+    }, [detail, '']);
+    if (error) throw error;
+    assert.deepEqual([...scripts[1].matchAll(/save \(item (\d) of/g)].map(m => m[1]), ['1', '2']);
+    assert.deepEqual(saved.map(s => path.basename(s.path)), ['HBL.pdf', 'HBL (1).pdf']);
 });
 
 test('a positional list keeps empty elements, and an empty list stays empty, under osascript', {skip: needsOsascript}, () => {

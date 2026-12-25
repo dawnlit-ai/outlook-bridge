@@ -19,7 +19,6 @@ import {
     accountRootIdSnippet,
     folderChainSnippet,
     MAC_ROOT_TERMS,
-    macFolderPath,
     macRefPath,
     mailScopeSnippet,
     messageByIdSnippet,
@@ -37,46 +36,59 @@ import type { MailFolder, MoveEmailsResult } from '../types';
  * rather than pushed through two layers of backslash escaping.
  */
 export async function listFolders(request: ListFoldersRequest): Promise<MailFolder[]> {
-    const top = request.from === 'mailbox';
     const acct = await resolveMacAccount(request.account);
-    const raw = await runOsaScript(`on walkFolders(theFolder, level, maxLevel, prefix)
-    set out to ""
+    const inbox = rootFolderSnippet(acct, 'inbox', 'theInbox');
+    const raw = await runOsaScript(`on walkFolder(theFolder, level, prefix)
+    set nm to ""
+    set cnt to 0
+    set subs to {}
     tell application "Microsoft Outlook"
-        set subs to mail folders of theFolder
+        try
+            set nm to (name of theFolder) as string
+        end try
+        try
+            set cnt to (count of messages of theFolder)
+        end try
     end tell
+    if level < ${asInt(FOLDER_DEPTH)} then
+        tell application "Microsoft Outlook" to set subs to mail folders of theFolder
+    end if
+    set thisPath to prefix & nm
+    set out to ${asRow(['nm', 'thisPath', '(cnt as string)', '(level as string)'])}
     repeat with f in subs
-        set nm to ""
-        set cnt to 0
-        tell application "Microsoft Outlook"
-            try
-                set nm to (name of f) as string
-            end try
-            try
-                set cnt to (count of messages of f)
-            end try
-        end tell
-        set thisPath to prefix & nm
-        set out to out & ${asRow(['nm', 'thisPath', '(cnt as string)', '(level as string)'])}
-        if level < maxLevel then
-            set out to out & (my walkFolders(f, level + 1, maxLevel, thisPath & ${AS_LIST_SEP}))
-        end if
+        set out to out & (my walkFolder(f, level + 1, thisPath & ${AS_LIST_SEP}))
     end repeat
     return out
-end walkFolders
+end walkFolder
 
 tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
-${rootFolderSnippet(acct, top ? MAC_ROOT_TERMS[MAILBOX_ROOT] : 'inbox', 'inb')}
+    set inboxId to missing value
+    set topFolders to {}
+${request.inboxOnly ? `${inbox}
+    set inboxId to id of theInbox` : `    try
+${inbox}
+        set inboxId to id of theInbox
+    end try
+${rootFolderSnippet(acct, MAC_ROOT_TERMS[MAILBOX_ROOT], 'topFolder')}
+    set topFolders to mail folders of topFolder`}
 end tell
-return my walkFolders(inb, 1, ${asInt(FOLDER_DEPTH)}, "")`, 'standard');
+set out to ""
+if inboxId is not missing value then set out to my walkFolder(theInbox, 1, "")
+repeat with f in topFolders
+    set isInbox to false
+    try
+        tell application "Microsoft Outlook" to set isInbox to ((id of f) is inboxId)
+    end try
+    if not isInbox then set out to out & (my walkFolder(f, 1, ""))
+end repeat
+return out`, 'scan');
     return splitRecords(raw).map(record => {
         const parts = splitFields(record);
         const segments = splitList(field(parts, 1));
         return {
             name: field(parts, 0),
-            folderPath: top
-                ? macRefPath(request.account, { rootId: MAILBOX_ROOT, rootLabel: request.account, segments })
-                : macFolderPath(request.account, 'Inbox', segments),
+            folderPath: macRefPath(request.account, { rootId: MAILBOX_ROOT, rootLabel: request.account, segments }),
             itemCount: intField(parts, 2),
             depth: intField(parts, 3, 1),
         };

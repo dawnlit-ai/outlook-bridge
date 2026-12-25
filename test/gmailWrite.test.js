@@ -316,8 +316,8 @@ test('only the drafts named are sent or binned, by the id they were filed under'
         message: mail({subject: id, labels: ['DRAFT'], headers: {To: 'x@example.com'}})
     }));
     const {account, bridge, posts} = setup(t, {drafts});
-    const listed = await bridge.listDrafts(account, {limit: 2});
-    assert.deepEqual(listed.map(d => [d.entryId, d.toEmails]), [['r-a', ['x@example.com']], ['r-b', ['x@example.com']]]);
+    const listed = await bridge.listDrafts(account);
+    assert.deepEqual(listed.map(d => [d.entryId, d.toEmails]), ['r-a', 'r-b', 'r-c'].map(id => [id, ['x@example.com']]));
     assert.equal((await bridge.listDrafts(account, {includeBody: false})).length, 3);
     const sent = await bridge.sendDrafts(account, ['r-b', 'someone-elses']);
     assert.equal(sent.sent, 1);
@@ -398,31 +398,43 @@ test('a template is kept in its folder, read back, and signed with Gmail’s sig
         mail({subject: 'RateReply', labels: ['L4'], html: '<p>Thanks {{SIGNATURE}}</p>', age: 2}),
     ];
     const {account, bridge, posts} = setup(t, {labels: LABELS(), messages});
-    const {folderPath, templates} = await bridge.readTemplateEmails(account, {subject: 'ratereply'});
-    assert.equal(folderPath, `\\\\${account}\\Templates`);
+    const templates = await bridge.listTemplates(account, 'ratereply');
     assert.deepEqual(templates.map(x => x.htmlBody), ['<p>Thanks {{SIGNATURE}}</p>', '<p>Old</p>']);
     assert.deepEqual(templates[0].placeholders, ['SIGNATURE']);
-    assert.deepEqual(await bridge.saveTemplateEmail(account, {subject: 'New', htmlBody: '<p>n</p>'}), {
-        folderPath,
+    assert.deepEqual(await bridge.saveTemplate(account, {subject: 'New', htmlBody: '<p>n</p>'}), {
+        folderPath: `\\\\${account}\\Templates`,
         folderCreated: false
     });
     assert.deepEqual([posts()[0].route, posts()[0].about], ['messages', {labelIds: ['L4']}]);
+    assert.deepEqual((await bridge.listTemplates(account)).map(x => x.subject), ['New', 'RateReply', 'RateReply'], 'every one, newest first');
 
     assert.deepEqual(await bridge.listSignatures(), [account]);
     await bridge.sendEmail(account, {
         to: 'a@example.com',
         subject: 's',
-        templateSubject: 'RateReply',
+        template: {subject: 'RateReply'},
         signatureName: account,
         as: 'draft',
     });
     assert.equal(partOf(posts().at(-1).email, 'text/html'), '<p>Thanks <b>Ops</b></p>');
 });
 
+test('a mailbox with no template folder names the ones it has, and gets one with its first template', async t => {
+    const {account, bridge, posts} = setup(t, {labels: LABELS().filter(l => l.name !== 'Templates')});
+    await assert.rejects(bridge.listTemplates(account), error =>
+        error.code === 'NOT_FOUND' && error.kind === 'folder' && /^There is no Templates folder in .*: Inbox, .*Processed$/.test(error.message));
+    assert.deepEqual(await bridge.saveTemplate(account, {subject: 'New', htmlBody: '<p>n</p>'}), {
+        folderPath: `\\\\${account}\\Templates`,
+        folderCreated: true
+    });
+    assert.equal(posts().find(p => p.route === 'labels').body.name, 'Templates');
+    assert.deepEqual((await bridge.listTemplates(account)).map(x => x.subject), ['New']);
+});
+
 test('a template saved is not sent mail, so a newer copy can take its place', async t => {
     const {account, bridge} = setup(t, {labels: LABELS()});
-    await bridge.saveTemplateEmail(account, {subject: 'PreAlertReply', htmlBody: '<p>one</p>'});
-    const {templates: [saved]} = await bridge.readTemplateEmails(account, {subject: 'PreAlertReply'});
+    await bridge.saveTemplate(account, {subject: 'PreAlertReply', htmlBody: '<p>one</p>'});
+    const [saved] = await bridge.listTemplates(account, 'PreAlertReply');
     const {emails: [email]} = await bridge.deleteEmails(account, [saved.entryId]);
     assert.equal(email.folderPath, `\\\\${account}\\Templates`);
 });

@@ -94,21 +94,21 @@ export function searchBelow(parent: GmailFolder, name: string, depth: number): G
     return undefined;
 }
 
-/**
- * Found as Outlook's is: each segment in the one before, or a bare name up to three
- * levels below a well-known folder. NOT_FOUND names what the last folder reached does
- * hold.
- */
-export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string): GmailFolder {
-    const root = ref.rootId === MAILBOX_ROOT ? top : top.children.find(f => f.rootId === ref.rootId);
-    let reached = root ?? top;
-    let folder = root;
+/** The folder a reference names, if there is one, and the last there is on the way to it. */
+export function followRef(top: GmailFolder, ref: MailFolderRef): { folder?: GmailFolder; reached: GmailFolder } {
+    let folder = ref.rootId === MAILBOX_ROOT ? top : top.children.find(f => f.rootId === ref.rootId);
+    let reached = folder ?? top;
     for (const segment of ref.segments) {
         folder = folder && childNamed(folder, segment);
         if (!folder) break;
         reached = folder;
     }
-    if (!folder && root && root !== top && ref.segments.length === 1) folder = searchBelow(root, ref.segments[0], 3);
+    return { folder, reached };
+}
+
+/** NOT_FOUND names what the last folder reached does hold. */
+export function findFolder(top: GmailFolder, ref: MailFolderRef, label: string): GmailFolder {
+    const { folder, reached } = followRef(top, ref);
     if (!folder || folder === top) {
         const names = reached.children.map(f => f.name).join(', ') || '(none)';
         throw new OutlookError('NOT_FOUND', `Folder '${label}' not found in ${top.name}. Folders under '${reached.name}': ${names}`, { kind: 'folder' });
@@ -143,8 +143,4 @@ export function folderOf(top: GmailFolder, labelIds: readonly string[]): GmailFo
         if (found) return found;
     }
     return undefined;
-}
-
-export function isNamed(folder: GmailFolder, names: readonly string[]): boolean {
-    return names.some(name => same(name, folder.name) || same(name, folder.path));
 }

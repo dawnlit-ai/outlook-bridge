@@ -102,11 +102,3 @@ export function bestMatch(wanted: WantedEmail, matches: readonly RawEmail[]): Ra
     }
     return best;
 }
-
-/** The accounts, with the one `folderPath` names first. */
-export function accountSearchOrder(accounts: readonly string[], folderPath: string | undefined): string[] {
-    const path = (folderPath ?? '').toLowerCase();
-    if (!path) return [...accounts];
-    const named = accounts.filter(account => path.includes(account.toLowerCase()));
-    return [...named, ...accounts.filter(account => !named.includes(account))];
-}

@@ -1,5 +1,5 @@
 // The PowerShell fragments more than one operation is built from.
-import { psArray, psBool, psInt, psString } from './run';
+import { psArray, psInt, psString } from './run';
 import { failureTag } from '../errors';
 import { MAILBOX_ROOT } from '../mail';
 import type { MailFolderRef } from '../backend';
@@ -107,7 +107,10 @@ export function stampPs(dateExpression: string): string {
     return `${dateExpression}.ToString('yyyy-MM-dd HH:mm')`;
 }
 
-/** Recursive, case-insensitive folder search by name, depth-capped so a huge tree can't hang it. */
+/**
+ * Recursive, case-insensitive folder search by name, depth-capped so a huge tree can't
+ * hang it. For the template folder alone: any other is named by its path.
+ */
 export const FIND_FOLDER_PS = `
 function Find-FolderByName($root, [string]$name, [int]$depth) {
     foreach ($f in $root.Folders) {
@@ -148,47 +151,26 @@ try { $filtered = $${folderVariable}.Items.Restrict("[${property}] >= '$cutoffFi
 
 /**
  * Binds `$scope` to the folder a reference names, and `$scopeCreated`. Requires `$store`.
- *
- * A bare name that isn't directly under a well-known root is searched for below it. From
- * the top of the mailbox it isn't, as that would reach into Sent Items and Deleted Items.
- * A missing folder fails as NOT_FOUND, naming what the deepest one reached does hold, or
- * with `createMissing` is made.
+ * A missing folder fails as NOT_FOUND, naming what the last one reached does hold, or with
+ * `createMissing` is made.
  */
 export function mailScopeScript(ref: MailFolderRef, folderLabel: string, createMissing = false): string {
-    const top = ref.rootId === MAILBOX_ROOT;
-    const root = top ? '$store.GetRootFolder()' : `$store.GetDefaultFolder(${psInt(ref.rootId)})`;
+    const root = ref.rootId === MAILBOX_ROOT ? '$store.GetRootFolder()' : `$store.GetDefaultFolder(${psInt(ref.rootId)})`;
     if (ref.segments.length === 0) return `$scope = ${root}\n$scopeCreated = $false`;
-    const search = top ? '' : `
-if ($scope -eq $null -and $segments.Count -eq 1) {
-    $scope = Find-FolderByName $scopeRoot $segments[0] 3
-}`;
+    const missing = createMissing ? `$next = $scope.Folders.Add($seg)
+        $scopeCreated = $true` : `$names = @()
+        foreach ($f in $scope.Folders) { $names += $f.Name }
+        throw "${failureTag('NOT_FOUND', 'folder')}Folder '$folderLabel' not found. Folders under '$($scope.Name)': $($names -join ', ')"`;
     return `
-${top ? '' : FIND_FOLDER_PS}
 $folderLabel = ${psString(folderLabel)}
-$segments = ${psArray(ref.segments)}
-$scopeRoot = ${root}
-$scope = $scopeRoot
-$deepest = $scopeRoot
+$scope = ${root}
 $scopeCreated = $false
-foreach ($seg in $segments) {
+foreach ($seg in ${psArray(ref.segments)}) {
     $next = $null
     foreach ($f in $scope.Folders) { if ($f.Name -ieq $seg) { $next = $f; break } }
-    if ($next -eq $null) { $deepest = $scope; $scope = $null; break }
-    $scope = $next
-}${search}
-if ($scope -eq $null -and ${psBool(createMissing)}) {
-    # Rebuild the chain from the root, creating only what is genuinely absent.
-    $scope = $scopeRoot
-    foreach ($seg in $segments) {
-        $next = $null
-        foreach ($f in $scope.Folders) { if ($f.Name -ieq $seg) { $next = $f; break } }
-        if ($next -eq $null) { $next = $scope.Folders.Add($seg); $scopeCreated = $true }
-        $scope = $next
+    if ($next -eq $null) {
+        ${missing}
     }
-}
-if ($scope -eq $null) {
-    $names = @()
-    foreach ($f in $deepest.Folders) { $names += $f.Name }
-    throw "${failureTag('NOT_FOUND', 'folder')}Folder '$folderLabel' not found. Folders under '$($deepest.Name)': $($names -join ', ')"
+    $scope = $next
 }`;
 }

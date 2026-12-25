@@ -12,7 +12,7 @@ const {
     recipientList,
     requiredText
 } = require('../dist/shared/args.js');
-const {findAttachmentIndex, safeFileName, uniqueSavePath} = require('../dist/shared/attachmentMatch.js');
+const {pickAttachments, safeFileName, uniqueSavePath} = require('../dist/shared/attachmentMatch.js');
 
 const invalid = error => error.code === 'INVALID_REQUEST';
 
@@ -68,12 +68,22 @@ test('parseRecipient separates a display name from its address', () => {
     assert.deepEqual(parseRecipient('jo@x.com'), {name: '', address: 'jo@x.com'});
 });
 
-test('findAttachmentIndex: exact first, then ignoring case and whitespace', () => {
+const EMAIL = {senderEmail: 'jo@x.com', subject: 'Rates', receivedTime: '2026-08-01 09:30'};
+
+test('pickAttachments: exact first, then ignoring case and whitespace', () => {
     const names = ['Invoice.pdf', 'invoice.pdf', 'Rate\u00A0 Sheet.xlsx'];
-    assert.equal(findAttachmentIndex(names, 'invoice.pdf'), 1);
-    assert.equal(findAttachmentIndex(names, 'INVOICE.PDF'), 0);
-    assert.equal(findAttachmentIndex(names, ' rate sheet.xlsx '), 2);
-    assert.equal(findAttachmentIndex(names, 'missing.pdf'), -1);
+    assert.deepEqual(pickAttachments(names, ['invoice.pdf'], EMAIL), [1]);
+    assert.deepEqual(pickAttachments(names, ['INVOICE.PDF'], EMAIL), [0]);
+    assert.deepEqual(pickAttachments(names, [' rate sheet.xlsx ', 'Invoice.pdf'], EMAIL), [2, 0], 'in the order asked');
+    assert.throws(() => pickAttachments(names, ['invoice.pdf', 'missing.pdf'], EMAIL), error =>
+        error.code === 'NOT_FOUND' && error.kind === 'attachment' && /'missing\.pdf' not found.*jo@x\.com/.test(error.message));
+});
+
+test('pickAttachments: a name two attachments share is each of them in turn', () => {
+    const names = ['HBL.pdf', 'logo.png', 'HBL.pdf', 'hbl.pdf'];
+    assert.deepEqual(pickAttachments(names, names, EMAIL), [0, 1, 2, 3], 'an email\'s own names bring every attachment');
+    assert.deepEqual(pickAttachments(names, ['HBL.pdf', 'HBL.pdf', 'HBL.pdf'], EMAIL), [0, 2, 3]);
+    assert.deepEqual(pickAttachments(names, ['logo.png', 'logo.png'], EMAIL), [1, 1], 'asked for more often than there are, it is given again');
 });
 
 test('safeFileName keeps a hostile name inside its directory', () => {

@@ -43,12 +43,14 @@ the end. Your editor shows what each call does, with every option and its defaul
 | File                         | `moveEmails`, `deleteEmails`                                                              |
 | Save attachments             | `saveEmailAttachments`                                                                    |
 | Find bounced mail            | `listBounces`, `readBounceReport`                                                         |
-| Use signatures and templates | `listSignatures`, `readSignatureHtml`, `readTemplateEmails`, `saveTemplateEmail`          |
+| Use signatures and templates | `listSignatures`, `readSignatureHtml`, `listTemplates`, `saveTemplate`                    |
 
 ### Good to know
 
 - **`as` decides what happens to an email you write.** `'window'`, the default, opens it for a person to review.
   `'draft'` saves it in Drafts. `'send'` sends it.
+- **A folder goes by its path** from the Inbox, such as `Invoices\2026`. `Sent Items` and the like go by name, and the
+  full path that `listFolders` gives reaches any folder.
 - **`body` is the sender's own text**, and `quoted` is the thread below it. A listing or search that needs neither is
   lighter with `includeBody: false`.
 - **Outlook gives an email a new id when it moves.** `moveEmails` returns the new ones. To find an email again later,
@@ -66,15 +68,17 @@ each between `[[NAME]]` and `[[/NAME]]`, and blanks to fill in, such as `{{NOTE}
 
 ```ts
 await outlook.replyToEmail(account, email, {
-    templateSubject: 'Standard reply',
-    templateSection: 'ACCEPT',
-    templatePlaceholders: { NOTE: 'We will confirm by Friday.' },
+    template: {
+        subject: 'Standard reply',
+        section: 'ACCEPT',
+        placeholders: { NOTE: 'We will confirm by Friday.' },
+    },
     signatureName: 'Work', // fills {{SIGNATURE}}
 });
 ```
 
 If a version or a blank doesn't match, the call fails and nothing is created. To fill in HTML of your own, use
-`replaceToken`, `removeTokenLine`, `findTokens` and `findUnfilledTokens`.
+`replaceToken` and `removeTokenLine`.
 
 ## Gmail
 
@@ -97,8 +101,9 @@ const outlook = createOutlookBridge({ timeoutMs: 120_000, signal });
   means no limit.
 - **`signal`**, an `AbortSignal`, stops whatever is running.
 
-To change either for one call, use `outlook.withOptions({ signal }).searchInbox(account)`. To log every script, set the
-environment variable `OUTLOOK_BRIDGE_DEBUG=1`.
+`createGmailBridge` takes both too. To change either for one call, use
+`outlook.withOptions({ signal }).searchInbox(account)`. To log every script, set the environment variable
+`OUTLOOK_BRIDGE_DEBUG=1`.
 
 ## Errors
 

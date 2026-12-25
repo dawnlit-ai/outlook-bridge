@@ -6,15 +6,16 @@ import { parseRecipient, recipientList } from '../shared/args';
 import {
     EMBEDDED_IMAGE_SOURCE,
     MAX_TEMPLATE_HTML,
-    TEMPLATE_PREVIEW_CHARS,
+    noTemplateFolder,
+    TEMPLATE_FOLDER,
     TEMPLATE_SEARCH_DEPTH
 } from '../shared/templateLimits';
 import { findTemplateMarkers } from '../templateBody';
 import type {
     DeleteEmailsRequest,
     ListBouncesRequest,
+    ListTemplatesRequest,
     MoveRequest,
-    ReadTemplatesRequest,
     SaveTemplateRequest,
     SentGroupsRequest,
     SentRecipientGroup,
@@ -26,7 +27,7 @@ import type {
     ItemFailure,
     MoveEmailsResult,
     SaveTemplateResult,
-    TemplateFolderResult,
+    TemplateEmail,
 } from '../types';
 import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage } from './compose';
@@ -168,37 +169,33 @@ export async function deleteEmails(access: GmailAccess, request: DeleteEmailsReq
 
 // ── Templates ────────────────────────────────────────────────────────────
 
-export async function readTemplateEmails(access: GmailAccess, request: ReadTemplatesRequest): Promise<TemplateFolderResult> {
+export async function listTemplates(access: GmailAccess, request: ListTemplatesRequest): Promise<TemplateEmail[]> {
     const session = await openSession(access, request.account, 'standard');
     const top = await readFolders(session);
-    const folder = searchBelow(top, request.folder, TEMPLATE_SEARCH_DEPTH);
-    if (!folder) return {
-        folderFound: false,
-        folderPath: '',
-        templates: [],
-        availableFolders: top.children.map(f => f.name)
-    };
+    const folder = searchBelow(top, TEMPLATE_FOLDER, TEMPLATE_SEARCH_DEPTH);
+    if (!folder) {
+        throw new OutlookError('NOT_FOUND', noTemplateFolder(session.account) + top.children.map(f => f.name).join(', '), { kind: 'folder' });
+    }
 
-    const wanted = request.subject?.trim().toLowerCase();
-    const found = (await fetchAll(session, await listIds(session, folder, 0), id => getHeaders(session, id, ['Subject'])))
+    let ids = await listIds(session, folder, 0);
+    if (request.subject) {
+        const wanted = request.subject.toLowerCase();
+        const read = await fetchAll(session, ids, id => getHeaders(session, id, ['Subject']));
+        ids = read.filter(({ message }) => header(message.payload, 'subject').toLowerCase() === wanted).map(({ item }) => item);
+    }
+    const found = (await fetchAll(session, ids, id => getFull(session, id)))
         .map(({ message }) => message)
-        .filter(m => !wanted || header(m.payload, 'subject').toLowerCase() === wanted)
-        .sort((a, b) => Number(b.internalDate) - Number(a.internalDate))
-        .slice(0, request.limit);
-    const templates = (await fetchAll(session, found, m => getFull(session, m.id))).map(({ message }) => {
-        const html = bodyHtml(message).replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '').slice(0, MAX_TEMPLATE_HTML);
-        const { sections, placeholders } = findTemplateMarkers(html || bodyText(message));
+        .sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
+    return found.map(message => {
+        const htmlBody = bodyHtml(message).replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '').slice(0, MAX_TEMPLATE_HTML);
         return {
             entryId: message.id,
             subject: header(message.payload, 'subject'),
-            htmlBody: request.includeBody ? html : '',
-            bodyPreview: request.includeBody ? '' : bodyText(message).trim().slice(0, TEMPLATE_PREVIEW_CHARS),
-            sections,
-            placeholders,
+            htmlBody,
+            ...findTemplateMarkers(htmlBody || bodyText(message)),
             lastModified: stamp(message),
         };
     });
-    return { folderFound: true, folderPath: folder.path, templates, availableFolders: [] };
 }
 
 /**
@@ -207,14 +204,14 @@ export async function readTemplateEmails(access: GmailAccess, request: ReadTempl
  */
 const TEMPLATE_SENDER = '"Email template" <template@mail.invalid>';
 
-export async function saveTemplateEmail(access: GmailAccess, request: SaveTemplateRequest): Promise<SaveTemplateResult> {
+export async function saveTemplate(access: GmailAccess, request: SaveTemplateRequest): Promise<SaveTemplateResult> {
     const session = await openSession(access, request.account, 'standard');
     const top = await readFolders(session);
-    const found = searchBelow(top, request.folder, TEMPLATE_SEARCH_DEPTH);
+    const found = searchBelow(top, TEMPLATE_FOLDER, TEMPLATE_SEARCH_DEPTH);
     const { folder, created } = found ? {
         folder: found,
         created: false
-    } : await makeFolder(session, top, [request.folder]);
+    } : await makeFolder(session, top, [TEMPLATE_FOLDER]);
     const raw = composeMessage({
         from: TEMPLATE_SENDER,
         to: [],

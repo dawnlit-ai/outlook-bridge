@@ -95,7 +95,7 @@ foreach ($entry in $scan) {
 }
 ConvertTo-Json -Depth 4 -InputObject @($rows | Sort-Object -Property lastModified -Descending)
 `, 'scan');
-    return toArray(output).slice(0, request.limit).map(row => {
+    return toArray(output).map(row => {
         const d = record(row);
         return {
             entryId: str(d.entryId),

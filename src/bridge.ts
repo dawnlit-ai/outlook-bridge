@@ -7,7 +7,7 @@ import { windowsBackend } from './windows';
 import { macBackend } from './mac';
 import { gmailBackend } from './gmail';
 import { createGmailSignIn, type GmailOptions, type GmailSignIn } from './gmail/signIn';
-import type { Backend, RawDraft, RawEmail } from './backend';
+import type { Backend, MailFolderRef, RawDraft, RawEmail } from './backend';
 import {
     choice,
     count,
@@ -25,17 +25,11 @@ import {
     stringRecord,
     textList,
 } from './shared/args';
-import {
-    composeEmailHtml,
-    composeReplyHtml,
-    placeSignature,
-    type ReplyContent,
-    resolveSignatureHtml,
-} from './shared/replyBody';
-import { accountSearchOrder, bestMatch, daysBackFor, requireDescribed, subjectPrefilter } from './shared/locate';
+import { composeHtml, readSignature, type ReplyContent } from './shared/replyBody';
+import { bestMatch, daysBackFor, requireDescribed, subjectPrefilter } from './shared/locate';
 import { buildBounceReport } from './shared/bounceReport';
-import { folderOption, splitQuotedOriginal } from './mail';
-import { hasCode, OutlookError, unsupportedPlatform } from './errors';
+import { FolderId, folderOption, MAILBOX_ROOT, splitQuotedOriginal } from './mail';
+import { OutlookError, unsupportedPlatform } from './errors';
 import {
     attachmentDestination,
     type BridgeOptions,
@@ -44,15 +38,13 @@ import {
     type ResolvedConfig,
     withConfig,
 } from './runtime';
-import type { ComposeAs, ComposeParams, OutlookBridge } from './types';
+import type { ComposeAs, ComposeParams, Email, OutlookBridge, OutlookDraft } from './types';
 
 const DEFAULTS = {
     daysBack: 60,
     emailsLimit: 50,
     bounceDaysBack: 30,
     sentGroupsLimit: 3000,
-    templateFolder: 'Templates',
-    templatesLimit: 20,
 } as const;
 
 const MAX_DAYS = 3650;
@@ -60,8 +52,28 @@ const MAX_DAYS = 3650;
 /** The first is the default, as it sends nothing. */
 const COMPOSE_AS: readonly [ComposeAs, ...ComposeAs[]] = ['window', 'draft', 'send'];
 
-function splitText<T extends RawEmail | RawDraft>(raw: T): T & { quoted: string } {
+/** An attachment with no name is left out, as it can't be asked for by one. */
+function toEmail(raw: RawEmail): Email {
+    return {
+        ...raw,
+        attachmentNames: raw.attachmentNames.filter(name => name.trim() !== ''),
+        ...splitQuotedOriginal(raw.body),
+    };
+}
+
+function toDraft(raw: RawDraft): OutlookDraft {
     return { ...raw, ...splitQuotedOriginal(raw.body) };
+}
+
+/** The folders a search is kept to, named as any other folder is. */
+function searchFolders(value: unknown): MailFolderRef[] {
+    return textList(value, 'includeFolders').map(folder => {
+        const { ref, label } = folderOption(folder);
+        if (ref.rootId !== FolderId.Inbox && ref.rootId !== MAILBOX_ROOT) {
+            throw new OutlookError('INVALID_REQUEST', `searchInbox looks only in the Inbox and the folders under it, not in '${label}': use listEmails for that one.`);
+        }
+        return ref;
+    });
 }
 
 /** Made absolute because Outlook resolves a relative path against its own directory. */
@@ -79,16 +91,25 @@ function attachmentFiles(value: unknown): string[] {
     });
 }
 
-function composeContent(account: string, params: Partial<ComposeParams>): ReplyContent {
-    return {
-        account,
-        htmlBody: optionalContent(params.htmlBody, 'htmlBody'),
-        templateSubject: optionalText(params.templateSubject, 'templateSubject'),
-        templateFolder: optionalText(params.templateFolder, 'templateFolder') ?? DEFAULTS.templateFolder,
-        templateSection: optionalText(params.templateSection, 'templateSection'),
-        templatePlaceholders: stringRecord(params.templatePlaceholders, 'templatePlaceholders'),
-        signatureName: optionalText(params.signatureName, 'signatureName'),
-    };
+/** A new email may be blank, for a person to write in its window; a reply may not. */
+function composeContent(account: string, params: Partial<ComposeParams>, kind: 'reply' | 'email'): ReplyContent {
+    const htmlBody = optionalContent(params.htmlBody, 'htmlBody');
+    const signatureName = optionalText(params.signatureName, 'signatureName');
+    const blank = !htmlBody?.trim();
+    if (params.template) {
+        if (!blank) throw new OutlookError('INVALID_REQUEST', 'Give either htmlBody or a template, not both.');
+        const t = requireObject(params.template, 'template');
+        const template = {
+            subject: requiredText(t.subject, 'template.subject'),
+            section: optionalText(t.section, 'template.section'),
+            placeholders: stringRecord(t.placeholders, 'template.placeholders'),
+        };
+        return { account, htmlBody: '', template, signatureName };
+    }
+    if (htmlBody === undefined || (blank && kind === 'reply')) {
+        throw new OutlookError('INVALID_REQUEST', `${kind === 'reply' ? 'A reply' : 'An email'} needs either htmlBody or a template.`);
+    }
+    return { account, htmlBody, signatureName };
 }
 
 type Operations = Omit<OutlookBridge, 'withOptions'>;
@@ -120,7 +141,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 limit: count(o.limit, 'limit', DEFAULTS.emailsLimit, 1, 100_000),
                 includeBody: flag(o.includeBody, 'includeBody', true),
             });
-            return emails.map(splitText);
+            return emails.map(toEmail);
         },
 
         async searchInbox(emailAccount, options) {
@@ -130,20 +151,20 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 account: requiredText(emailAccount, 'emailAccount'),
                 daysBack: count(o.daysBack, 'daysBack', DEFAULTS.daysBack, 1, MAX_DAYS),
                 subjectLike: optionalText(o.subjectLike, 'subjectLike'),
-                includeFolders: textList(o.includeFolders, 'includeFolders'),
+                includeFolders: searchFolders(o.includeFolders),
                 includeBody: flag(o.includeBody, 'includeBody', true),
             });
             // A backend answers folder by folder; the stamps sort as text.
-            return matches.map(splitText).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
+            return matches.map(toEmail).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
         },
 
         async readEmail(email) {
             const platform = backend();
-            return splitText(await platform.readEmail(emailRef(email)));
+            return toEmail(await platform.readEmail(emailRef(email)));
         },
 
         async readSelectedEmail() {
-            return splitText(await backend().readSelectedEmail());
+            return toEmail(await backend().readSelectedEmail());
         },
 
         async openEmail(email) {
@@ -151,8 +172,9 @@ export function createOperations(backendOrNull: Backend | null): Operations {
             await platform.openEmail(emailRef(email));
         },
 
-        async locateEmail(description) {
+        async locateEmail(emailAccount, description) {
             const platform = backend();
+            const account = requiredText(emailAccount, 'emailAccount');
             const d = requireObject(description, 'description');
             const wanted = {
                 subject: optionalText(d.subject, 'subject'),
@@ -160,53 +182,28 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 receivedTime: optionalText(d.receivedTime, 'receivedTime'),
             };
             requireDescribed(wanted);
-            const emailAccount = optionalText(d.emailAccount, 'emailAccount');
-            const folderPath = optionalText(d.folderPath, 'folderPath');
-            const search = {
+            const found = bestMatch(wanted, await platform.searchInbox({
+                account,
                 daysBack: Math.min(MAX_DAYS, daysBackFor(wanted.receivedTime, DEFAULTS.daysBack)),
                 subjectLike: subjectPrefilter(wanted.subject),
                 includeFolders: [],
                 // A match is judged without the text, the heavy part of a scan.
                 includeBody: false,
-            };
-            const accounts = emailAccount
-                ? [emailAccount]
-                : accountSearchOrder(await platform.getAccounts(), folderPath);
-
-            let searched = 0;
-            let firstFailure: unknown;
-            for (const account of accounts) {
-                let matches;
-                try {
-                    matches = await platform.searchInbox({ account, ...search });
-                } catch (error) {
-                    if (hasCode(error, 'ABORTED')) throw error;
-                    // It is an error only when every mailbox fails.
-                    firstFailure ??= error;
-                    continue;
-                }
-                searched++;
-                const found = bestMatch(wanted, matches);
-                if (found) return splitText(found);
-            }
-            if (searched === 0 && firstFailure !== undefined) throw firstFailure;
-            return null;
+            }));
+            return found && toEmail(found);
         },
 
         async sendEmail(emailAccount, params) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const p = requireObject(params, 'params');
-            const content = composeContent(account, p);
-            const { templateSubject, templateSection, templatePlaceholders, signatureName } = content;
+            const content = composeContent(account, p, 'email');
             const request = {
                 account,
                 to: recipientList(p.to, 'to'),
                 cc: recipientList(p.cc, 'cc'),
                 bcc: recipientList(p.bcc, 'bcc'),
                 subject: requiredContent(p.subject, 'subject'),
-                // Only a template can stand in for a body.
-                htmlBody: templateSubject ? content.htmlBody ?? '' : requiredContent(p.htmlBody, 'htmlBody'),
                 attachments: attachmentFiles(p.attachments),
                 as: choice(p.as, 'as', COMPOSE_AS),
                 allowOtherSender: flag(p.allowOtherSender, 'allowOtherSender', false),
@@ -214,35 +211,28 @@ export function createOperations(backendOrNull: Backend | null): Operations {
             if (request.as === 'send' && request.to.length + request.cc.length + request.bcc.length === 0) {
                 throw new OutlookError('INVALID_REQUEST', 'An email sent immediately needs at least one recipient.');
             }
-            // With no template and nothing to fill, a {{…}} in the body is the caller's own text.
-            const hasPlaceholders = !!templatePlaceholders && Object.keys(templatePlaceholders).length > 0;
-            if (templateSubject || templateSection || hasPlaceholders) {
-                request.htmlBody = await composeEmailHtml(content, platform);
-            } else if (signatureName) {
-                request.htmlBody = placeSignature(request.htmlBody, await resolveSignatureHtml(platform, signatureName));
-            }
-            return platform.sendEmail(request);
+            return platform.sendEmail({ ...request, htmlBody: await composeHtml(content, platform, 'email') });
         },
 
         async replyToEmail(emailAccount, email, params) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const p = requireObject(params, 'params');
+            const content = composeContent(account, p, 'reply');
             const request = {
                 account,
                 email: emailRef(email),
                 replyAll: flag(p.replyAll, 'replyAll', false),
                 as: choice(p.as, 'as', COMPOSE_AS),
             };
-            const html = await composeReplyHtml(composeContent(account, p), platform);
-            return platform.replyToEmail({ ...request, html });
+            return platform.replyToEmail({ ...request, html: await composeHtml(content, platform, 'reply') });
         },
 
         async listFolders(emailAccount, options) {
             const platform = backend();
             return platform.listFolders({
                 account: requiredText(emailAccount, 'emailAccount'),
-                from: choice(optionsObject(options).from, 'from', ['inbox', 'mailbox']),
+                inboxOnly: flag(optionsObject(options).inboxOnly, 'inboxOnly', false),
             });
         },
 
@@ -273,13 +263,11 @@ export function createOperations(backendOrNull: Backend | null): Operations {
 
         async listDrafts(emailAccount, options) {
             const platform = backend();
-            const o = optionsObject(options);
             const drafts = await platform.listDrafts({
                 account: requiredText(emailAccount, 'emailAccount'),
-                limit: o.limit == null ? undefined : count(o.limit, 'limit', 0, 1, Number.MAX_SAFE_INTEGER),
-                includeBody: flag(o.includeBody, 'includeBody', true),
+                includeBody: flag(optionsObject(options).includeBody, 'includeBody', true),
             });
-            return drafts.map(splitText);
+            return drafts.map(toDraft);
         },
 
         async sendDrafts(emailAccount, entryIds) {
@@ -342,28 +330,23 @@ export function createOperations(backendOrNull: Backend | null): Operations {
 
         async readSignatureHtml(name) {
             const platform = backend();
-            return platform.readSignatureHtml(requiredText(name, 'name'));
+            return readSignature(platform, requiredText(name, 'name'));
         },
 
-        async readTemplateEmails(emailAccount, options) {
+        async listTemplates(emailAccount, subject) {
             const platform = backend();
-            const o = optionsObject(options);
-            return platform.readTemplateEmails({
+            return platform.listTemplates({
                 account: requiredText(emailAccount, 'emailAccount'),
-                folder: optionalText(o.folder, 'folder') ?? DEFAULTS.templateFolder,
-                limit: count(o.limit, 'limit', DEFAULTS.templatesLimit, 1, 200),
-                includeBody: flag(o.includeBody, 'includeBody', true),
-                subject: optionalText(o.subject, 'subject'),
+                subject: optionalText(subject, 'subject'),
             });
         },
 
-        async saveTemplateEmail(emailAccount, template) {
+        async saveTemplate(emailAccount, template) {
             const platform = backend();
             const account = requiredText(emailAccount, 'emailAccount');
             const t = requireObject(template, 'template');
-            return platform.saveTemplateEmail({
+            return platform.saveTemplate({
                 account,
-                folder: optionalText(t.folder, 'folder') ?? DEFAULTS.templateFolder,
                 subject: requiredText(t.subject, 'subject'),
                 htmlBody: requiredContent(t.htmlBody, 'htmlBody'),
             });
@@ -411,8 +394,8 @@ export interface GmailBridge extends OutlookBridge, GmailSignIn {
  * with no Outlook. Labels stand in for folders, and what Outlook opens in a window opens
  * in the browser. `readSelectedEmail` rejects as NOT_IMPLEMENTED.
  */
-export function createGmailBridge(gmail: GmailOptions, options: BridgeOptions = {}): GmailBridge {
-    const { access, ...signIn } = createGmailSignIn(gmail);
+export function createGmailBridge(options: GmailOptions): GmailBridge {
+    const { access, ...signIn } = createGmailSignIn(options);
     const withSignIn = (bridge: OutlookBridge): GmailBridge =>
         ({ ...bridge, ...signIn, withOptions: changed => withSignIn(bridge.withOptions(changed)) });
     return withSignIn(createBridge(gmailBackend(access), mergeOptions(DEFAULT_CONFIG, options)));

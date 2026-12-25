@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const {
     findTemplateMarkers,
     findTokens,
-    findUnfilledTokens,
     replaceToken,
     removeTokenLine,
     composeTemplateBody,
@@ -111,8 +110,4 @@ test('removeTokenLine does not mistake a closed row before a paragraph for its l
 
 test('findTokens reports only the tokens the template actually uses', () => {
     assert.deepEqual(findTokens('<p>{Ref} only</p>', ['{Ref}', '{Weight}']), ['{Ref}']);
-});
-
-test('findUnfilledTokens spots a leftover token but ignores CSS braces', () => {
-    assert.deepEqual(findUnfilledTokens('<style>p { margin: 0 }</style><p>{Weight} missing</p>'), ['{Weight}']);
 });

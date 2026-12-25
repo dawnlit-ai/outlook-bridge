@@ -94,10 +94,6 @@ export function subjectGlobSource(glob: string): string {
     return `^${source}$`;
 }
 
-export function folderLeafName(entry: string): string {
-    return entry.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
-}
-
 /** A full Outlook folder path starts with the mailbox: `\\mailbox@example.com\…`. */
 const MAILBOX_PREFIX = /^\\\\([^\\/]+)[\\/]/;
 

@@ -1,10 +1,5 @@
 import fs from 'fs';
-import {
-    attachmentNotFoundMessage,
-    findAttachmentIndex,
-    safeFileName,
-    uniqueSavePath,
-} from '../shared/attachmentMatch';
+import { pickAttachments, safeFileName, uniqueSavePath } from '../shared/attachmentMatch';
 import { OutlookError } from '../errors';
 import type { SaveAttachmentsRequest } from '../backend';
 import type { SavedAttachment } from '../types';
@@ -25,17 +20,8 @@ export async function saveEmailAttachments(access: GmailAccess, request: SaveAtt
     };
     const parts = attachmentParts(message);
     const names = parts.map(part => part.filename ?? '');
-    const picks = request.fileNames.map(fileName => {
-        const index = findAttachmentIndex(names, fileName);
-        if (index === -1) {
-            throw new OutlookError('NOT_FOUND', attachmentNotFoundMessage({
-                fileName,
-                ...email,
-                present: names.join(', ') || '(none)',
-            }), { kind: 'attachment' });
-        }
-        return { part: parts[index], fileName: names[index] };
-    });
+    const picks = pickAttachments(names, request.fileNames, email)
+        .map(index => ({ part: parts[index], fileName: names[index] }));
 
     const files = await session.map(picks, async ({ part, fileName }) => {
         // A small one comes with the email; the rest are fetched on their own.

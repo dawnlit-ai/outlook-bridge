@@ -1,4 +1,4 @@
-import { psArray, psBool, psInt, runPowerShellJson } from './run';
+import { psArray, psInt, runPowerShellJson } from './run';
 import { accountScript, DELIVERY_STORE_PS, mailScopeScript } from './scripts';
 import { bool, ITEM_FAILURE_PS, itemFailures, num, record, str, toArray } from './json';
 import { FolderId } from '../mail';
@@ -6,41 +6,44 @@ import { FOLDER_DEPTH, type ListFoldersRequest, type MoveRequest } from '../back
 import type { MailFolder, MoveEmailsResult } from '../types';
 
 /**
- * From the top of the mailbox, only the mail folders a person sees: the root also holds
- * calendars, contacts, tasks, and hidden folders of Outlook's own.
+ * Only the mail folders a person sees: a mailbox also holds calendars, contacts, tasks,
+ * and hidden folders of Outlook's own.
  */
 export async function listFolders(request: ListFoldersRequest): Promise<MailFolder[]> {
-    const top = request.from === 'mailbox';
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}
-$start = ${top ? '$store.GetRootFolder()' : `$store.GetDefaultFolder(${psInt(FolderId.Inbox)})`}
-$mailOnly = ${psBool(top)}
 $maxDepth = ${psInt(FOLDER_DEPTH)}
 $rows = New-Object System.Collections.ArrayList
-function Add-Folders($folder, [int]$level) {
-    foreach ($f in $folder.Folders) {
-        if ($mailOnly) {
-            $itemType = 0
-            try { $itemType = [int]$f.DefaultItemType } catch {}
-            if ($itemType -ne 0) { continue }
-            $hidden = $false
-            try { $hidden = [bool]$f.PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x10F4000B') } catch {}
-            if ($hidden) { continue }
-        }
-        $itemCount = 0
-        try { $itemCount = [int]$f.Items.Count } catch {}
-        [void]$rows.Add([PSCustomObject]@{
-            name       = [string]$f.Name
-            folderPath = [string]$f.FolderPath
-            itemCount  = $itemCount
-            depth      = $level
-        })
-        if ($level -lt $maxDepth) { Add-Folders $f ($level + 1) }
-    }
+function Add-Folder($folder, [int]$level) {
+    $itemType = 0
+    try { $itemType = [int]$folder.DefaultItemType } catch {}
+    if ($itemType -ne 0) { return }
+    $hidden = $false
+    try { $hidden = [bool]$folder.PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x10F4000B') } catch {}
+    if ($hidden) { return }
+    $itemCount = 0
+    try { $itemCount = [int]$folder.Items.Count } catch {}
+    [void]$rows.Add([PSCustomObject]@{
+        name       = [string]$folder.Name
+        folderPath = [string]$folder.FolderPath
+        itemCount  = $itemCount
+        depth      = $level
+    })
+    if ($level -lt $maxDepth) { foreach ($f in $folder.Folders) { Add-Folder $f ($level + 1) } }
 }
-Add-Folders $start 1
+${request.inboxOnly ? `Add-Folder ($store.GetDefaultFolder(${psInt(FolderId.Inbox)})) 1` : `# A store need not have an Inbox.
+$inbox = $null
+try { $inbox = $store.GetDefaultFolder(${psInt(FolderId.Inbox)}) } catch {}
+$inboxId = ''
+if ($inbox -ne $null) {
+    $inboxId = [string]$inbox.EntryID
+    Add-Folder $inbox 1
+}
+foreach ($f in $store.GetRootFolder().Folders) {
+    if ([string]$f.EntryID -ne $inboxId) { Add-Folder $f 1 }
+}`}
 ConvertTo-Json -Depth 3 -InputObject @($rows)
-`, 'standard');
+`, 'scan');
     return toArray(output).map(row => {
         const e = record(row);
         return {

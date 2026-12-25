@@ -12,7 +12,7 @@ export { OutlookError } from './errors';
 export type { NotFoundKind, OutlookErrorCode } from './errors';
 
 // Filling in a template's HTML, with no mailbox involved.
-export { findTokens, findUnfilledTokens, removeTokenLine, replaceToken } from './templateBody';
+export { removeTokenLine, replaceToken } from './templateBody';
 
 export type {
     OutlookBridge,
@@ -29,27 +29,19 @@ export type {
     ReplyEmailParams,
     ReplyEmailResult,
     ItemFailure,
-    ListFoldersOptions,
     MailFolder,
-    MoveEmailsOptions,
     MoveEmailsResult,
     MovedEmail,
-    DeleteEmailsOptions,
     DeleteEmailsResult,
     DeletedEmail,
-    ListDraftsOptions,
     OutlookDraft,
     SendDraftsResult,
     DeleteDraftsResult,
-    SaveAttachmentOptions,
     SavedAttachment,
-    BounceOptions,
     Bounce,
     BounceReport,
     BouncedSend,
-    ReadTemplatesOptions,
     TemplateEmail,
-    TemplateFolderResult,
     SaveTemplateParams,
     SaveTemplateResult,
 } from './types';

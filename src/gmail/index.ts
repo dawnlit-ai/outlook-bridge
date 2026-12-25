@@ -33,7 +33,7 @@ export function gmailBackend(access: GmailAccess): Backend {
         readSentRecipientGroups: request => file.readSentRecipientGroups(access, request),
         listSignatures: () => file.listSignatures(access),
         readSignatureHtml: name => file.readSignatureHtml(access, name),
-        readTemplateEmails: request => file.readTemplateEmails(access, request),
-        saveTemplateEmail: request => file.saveTemplateEmail(access, request),
+        listTemplates: request => file.listTemplates(access, request),
+        saveTemplate: request => file.saveTemplate(access, request),
     };
 }

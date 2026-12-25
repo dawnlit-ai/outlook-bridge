@@ -1,20 +1,45 @@
-// Matching an attachment by name, and the file name it is saved under.
+// Matching attachments by name, and the file name each is saved under.
 import path from 'path';
+import { OutlookError } from '../errors';
 
 /**
  * So that a trivially reformatted name still matches. `\s` takes in non-breaking spaces,
  * in .NET too.
  */
 function normalizeAttachmentName(name: string): string {
-    return name.replace(/\s+/g, ' ').trim();
+    return name.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-/** Index of the attachment matching `wanted`, or -1: exactly, else ignoring case and spacing. */
-export function findAttachmentIndex(names: readonly string[], wanted: string): number {
-    const exact = names.indexOf(wanted);
-    if (exact !== -1) return exact;
-    const normalized = normalizeAttachmentName(wanted).toLowerCase();
-    return names.findIndex(name => normalizeAttachmentName(name).toLowerCase() === normalized);
+/**
+ * Which of an email's attachments each name asked for is, by index: one with exactly that
+ * name, else one with it but for case and spacing. Two attachments can share a name, so
+ * one already picked is passed over while another matches. A name that matches none is
+ * NOT_FOUND.
+ */
+export function pickAttachments(
+    names: readonly string[],
+    wanted: readonly string[],
+    email: { senderEmail: string; subject: string; receivedTime: string },
+): number[] {
+    const picked = new Set<number>();
+    return wanted.map(fileName => {
+        const indexes = (matches: (name: string) => boolean): number[] =>
+            names.flatMap((name, index) => matches(name) ? [index] : []);
+        const matching = [
+            ...indexes(name => name === fileName),
+            ...indexes(name => normalizeAttachmentName(name) === normalizeAttachmentName(fileName)),
+        ];
+        if (matching.length === 0) {
+            throw new OutlookError('NOT_FOUND', attachmentNotFoundMessage({
+                fileName,
+                ...email,
+                present: names.filter(Boolean).join(', ') || '(none)',
+            }), { kind: 'attachment' });
+        }
+        const index = matching.find(i => !picked.has(i)) ?? matching[0];
+        picked.add(index);
+        return index;
+    });
 }
 
 /**

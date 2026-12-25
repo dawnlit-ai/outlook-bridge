@@ -89,7 +89,7 @@ test('a Windows dry run deletes nothing', async () => {
 });
 
 test('a Windows template body loses its embedded images whatever their case, as on macOS', async () => {
-    const script = await windowsScript(outlook => outlook.readTemplateEmails('a@x.com', {includeBody: true}));
+    const script = await windowsScript(outlook => outlook.listTemplates('a@x.com'));
     assert.ok(script.includes(`[regex]::Replace($html, '${EMBEDDED_IMAGE_SOURCE}', '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)`));
 });
 
@@ -97,22 +97,33 @@ test('a bare well-known root needs no walk', () => {
     const script = mailScopeScript(mailFolderRef('Sent Items'), 'Sent Items');
     assert.match(script, /\$scope = \$store\.GetDefaultFolder\(5\)/);
     assert.match(script, /\$scopeCreated = \$false/);
-    assert.doesNotMatch(script, /Find-FolderByName/);
+    assert.doesNotMatch(script, /foreach/);
 });
 
 test('a folder path walks its segments and names the caller string on failure, by variable', () => {
     const script = mailScopeScript(mailFolderRef('Inbox\\Clients\\$(evil)'), 'Inbox\\Clients\\$(evil)');
-    assert.match(script, /\$segments = @\('Clients', '\$\(evil\)'\)/);
+    assert.match(script, /foreach \(\$seg in @\('Clients', '\$\(evil\)'\)\)/);
     assert.match(script, /\$folderLabel = 'Inbox\\Clients\\\$\(evil\)'/);
     assert.match(script, /Folder '\$folderLabel' not found/);
     assert.doesNotMatch(script, /throw "[^"]*\$\(evil\)/);
 });
 
-test('createMissing rebuilds the whole chain rather than only the leaf', () => {
+test('a folder missing on the way is made with createMissing, and fails the call without', () => {
     const ref = mailFolderRef('Clients\\Acme\\2026');
-    assert.match(mailScopeScript(ref, 'x', true), /if \(\$scope -eq \$null -and \$true\)/);
-    assert.match(mailScopeScript(ref, 'x', true), /\$scope\.Folders\.Add\(\$seg\)/);
-    assert.match(mailScopeScript(ref, 'x', false), /if \(\$scope -eq \$null -and \$false\)/);
+    const made = mailScopeScript(ref, 'x', true);
+    assert.match(made, /if \(\$next -eq \$null\) \{\s+\$next = \$scope\.Folders\.Add\(\$seg\)\s+\$scopeCreated = \$true\s+\}\s+\$scope = \$next/);
+    assert.doesNotMatch(made, /throw/);
+    const refused = mailScopeScript(ref, 'x', false);
+    assert.doesNotMatch(refused, /Folders\.Add/);
+    assert.match(refused, /if \(\$next -eq \$null\) \{[^}]+\}\s+throw "\[outlook-bridge:NOT_FOUND:folder\]/);
+});
+
+test('a folder is only ever looked for where its path says, never searched for by name', () => {
+    for (const folder of ['Processed', 'Clients\\Acme', '\\\\a@x.com\\Processed', 'Deleted Items\\2026']) {
+        for (const create of [false, true]) {
+            assert.doesNotMatch(mailScopeScript(mailFolderRef(folder), folder, create), /Find-FolderByName/, folder);
+        }
+    }
 });
 
 // ── AppleScript ──────────────────────────────────────────────────────────
@@ -280,19 +291,15 @@ test('the framing survives a body that contains the separators', () => {
 
 // ── A folder beside the Inbox ────────────────────────────────────────────
 
-test('a folder beside the Inbox is walked from the store root, with no search below it', () => {
+test('a folder beside the Inbox is walked from the store root', () => {
     const ref = mailFolderRef('\\\\a@x.com\\Processed');
     for (const create of [false, true]) {
         const script = mailScopeScript(ref, '\\\\a@x.com\\Processed', create);
-        assert.match(script, /\$scopeRoot = \$store\.GetRootFolder\(\)/);
+        assert.match(script, /\$scope = \$store\.GetRootFolder\(\)/);
         assert.doesNotMatch(script, /GetDefaultFolder/);
-        // A search from the top would reach into Sent Items and Deleted Items.
-        assert.doesNotMatch(script, /Find-FolderByName/);
-        assert.match(script, /\$segments = @\('Processed'\)/);
+        assert.match(script, /foreach \(\$seg in @\('Processed'\)\)/);
     }
     assert.match(mailScopeScript(ref, 'x', true), /\$scope\.Folders\.Add\(\$seg\)/);
-    // Under the Inbox, a bare name still falls back to the search.
-    assert.match(mailScopeScript(mailFolderRef('Processed'), 'Processed'), /Find-FolderByName \$scopeRoot \$segments\[0\] 3/);
 });
 
 test('a macOS folder beside the Inbox is reported with no root before it', () => {

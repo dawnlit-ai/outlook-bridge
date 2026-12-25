@@ -125,19 +125,20 @@ const LABELS = [
 
 // ── Folders ──────────────────────────────────────────────────────────────
 
-test('labels named under INBOX are the Inbox’s folders, and the rest sit beside it', async t => {
+test('labels named under INBOX are the Inbox’s folders, first of all, and the rest sit beside it', async t => {
     fakeGmail(t, {
         labels: LABELS,
         messages: [mail({subject: 'a', labels: ['L2']}), mail({subject: 'b', labels: ['L2']})]
     });
     const {account, bridge} = gmail();
-    const under = await bridge.listFolders(account);
-    assert.deepEqual(under, [
-        {name: 'CARRIER', folderPath: `\\\\${account}\\Inbox\\CARRIER`, itemCount: 0, depth: 1},
-        {name: 'CMA', folderPath: `\\\\${account}\\Inbox\\CARRIER\\CMA`, itemCount: 2, depth: 2},
-        {name: 'Q询价', folderPath: `\\\\${account}\\Inbox\\Q询价`, itemCount: 0, depth: 1},
+    const all = await bridge.listFolders(account);
+    assert.deepEqual(await bridge.listFolders(account, {inboxOnly: true}), all.slice(0, 4));
+    assert.deepEqual(all.slice(0, 4), [
+        {name: 'Inbox', folderPath: `\\\\${account}\\Inbox`, itemCount: 0, depth: 1},
+        {name: 'CARRIER', folderPath: `\\\\${account}\\Inbox\\CARRIER`, itemCount: 0, depth: 2},
+        {name: 'CMA', folderPath: `\\\\${account}\\Inbox\\CARRIER\\CMA`, itemCount: 2, depth: 3},
+        {name: 'Q询价', folderPath: `\\\\${account}\\Inbox\\Q询价`, itemCount: 0, depth: 2},
     ]);
-    const all = await bridge.listFolders(account, {from: 'mailbox'});
     assert.deepEqual(all.filter(f => f.depth === 1).map(f => f.name), ['Inbox', 'Drafts', 'Sent Mail', 'Spam', 'Trash', 'A main trucking']);
 });
 
@@ -158,8 +159,8 @@ test('a folder Gmail wrongly counts as empty is counted by its mail', async t =>
 test('a folder only there to hold others is not asked about', async t => {
     const requests = fakeGmail(t, {labels: LABELS});
     const {account, bridge} = gmail();
-    const beside = await bridge.listFolders(account, {from: 'mailbox'});
-    assert.equal(beside.find(f => f.name === 'A main trucking').itemCount, 0);
+    const folders = await bridge.listFolders(account);
+    assert.equal(folders.find(f => f.name === 'A main trucking').itemCount, 0);
     assert.ok(requests.every(r => r.route !== 'labels/undefined'));
 });
 
@@ -188,7 +189,7 @@ test('listEmails reads the Inbox root, newest first, up to the limit', async t =
     assert.equal((await bridge.listEmails(account, {limit: 2})).length, 2);
 });
 
-test('a folder is found by name, path or role, and sent mail says who it went to', async t => {
+test('a folder is found by its path or role, and sent mail says who it went to', async t => {
     fakeGmail(t, {
         labels: LABELS, messages: [
             mail({subject: 'rate', labels: ['L2']}),
@@ -199,13 +200,14 @@ test('a folder is found by name, path or role, and sent mail says who it went to
     const {account, bridge} = gmail();
     const subjects = async folder => (await bridge.listEmails(account, {folder})).map(r => r.subject);
     assert.deepEqual(await subjects('carrier\\cma'), ['rate']);
-    assert.deepEqual(await subjects('CMA'), ['rate'], 'a bare name is found below a folder of the Inbox');
     assert.deepEqual(await subjects(`\\\\${account}\\Inbox\\CARRIER\\CMA`), ['rate']);
     assert.deepEqual(await subjects('Deleted Items'), ['binned']);
     const [sent] = await bridge.listEmails(account, {folder: 'Sent Items'});
     assert.equal(sent.senderName, 'Doe, Jo; al@example.com');
     assert.equal(sent.senderEmail, 'jo@example.com; al@example.com');
-    await assert.rejects(subjects('Nowhere'), error => error.code === 'NOT_FOUND' && error.kind === 'folder' && /CARRIER, Q询价/.test(error.message));
+    for (const missing of ['Nowhere', 'CMA']) {
+        await assert.rejects(subjects(missing), error => error.code === 'NOT_FOUND' && error.kind === 'folder' && /CARRIER, Q询价/.test(error.message), missing);
+    }
 });
 
 // ── Searching ────────────────────────────────────────────────────────────
@@ -243,7 +245,8 @@ test('a folder named brings only itself', async t => {
     const subjects = async filter => (await bridge.searchInbox(account, filter)).map(m => m.subject);
     assert.deepEqual(await subjects({}), ['root', 'carrier', 'cma']);
     assert.deepEqual(await subjects({includeFolders: [`\\\\${account}\\Inbox`]}), ['root']);
-    assert.deepEqual(await subjects({includeFolders: ['cma']}), ['cma']);
+    assert.deepEqual(await subjects({includeFolders: ['carrier\\cma']}), ['cma']);
+    assert.deepEqual(await subjects({includeFolders: ['cma']}), [], 'not one of that name further down');
 });
 
 test('an email with two labels comes once, and one deleted meanwhile is left out', async t => {
@@ -271,8 +274,8 @@ test('a listing longer than a page is read to its end', async t => {
 test('locateEmail finds an email from what was kept about it', async t => {
     const wanted = mail({subject: 'Rate request 77', labels: ['L2'], age: 5});
     fakeGmail(t, {labels: LABELS, messages: [wanted, mail({subject: 'Rate request 78'})]});
-    const {bridge} = gmail();
-    const found = await bridge.locateEmail({subject: 'RE: Rate request 77', sender: 'jo@example.com'});
+    const {account, bridge} = gmail();
+    const found = await bridge.locateEmail(account, {subject: 'RE: Rate request 77', sender: 'jo@example.com'});
     assert.equal(found.entryId, wanted.id);
 });
 
@@ -345,6 +348,19 @@ test('attachments are saved in the order asked, under safe names that overwrite 
     assert.deepEqual(saved.map(s => fs.readFileSync(s.path, 'utf8')), ['ok', 'PDF', 'PDF']);
     assert.equal(fs.readFileSync(path.join(destDir, 'a.pdf'), 'utf8'), 'mine');
     assert.equal(saved[1].fileName, 'a.pdf');
+});
+
+test('two attachments with one name are both saved, by the names the email gives', async t => {
+    const message = mail({subject: 'files'});
+    message.payload.parts.push(...['first', 'second'].map(text => ({
+        mimeType: 'application/pdf', filename: 'HBL.pdf', body: {size: text.length, data: b64(text)},
+    })));
+    fakeGmail(t, {messages: [message]});
+    const {account, bridge} = gmail();
+    const email = await bridge.readEmail({entryId: message.id, storeId: account});
+    const saved = await bridge.saveEmailAttachments(email, email.attachmentNames, {destDir: tempDir()});
+    assert.deepEqual(saved.map(s => [path.basename(s.path), fs.readFileSync(s.path, 'utf8')]),
+        [['HBL.pdf', 'first'], ['HBL (1).pdf', 'second']]);
 });
 
 test('a name that matches nothing saves nothing, and says what the email carries', async t => {
@@ -622,12 +638,12 @@ test('a token that never comes is given up on when the time is up', async t => {
 });
 
 test('a sign-in that lapses is heard of at once, with the quota spent too', async t => {
-    // 5,346 units for the folder and 54 for the labels: all there are for a minute.
-    const labels = Array.from({length: 53}, (_, i) => ({id: `L${i}`, name: `INBOX/${i}`, type: 'user'}));
+    // 5,346 units for the folder and 54 for the labels, with the five every mailbox has: all there are for a minute.
+    const labels = Array.from({length: 48}, (_, i) => ({id: `L${i}`, name: `INBOX/${i}`, type: 'user'}));
     fakeGmail(t, {
         labels, messages: Array.from({length: 89}, (_, i) => mail({subject: `n${i}`})),
         answer: ({route}) => {
-            if (route === 'labels/L52') return new Response('{"error":{"message":"Invalid Credentials"}}', {status: 401});
+            if (route === 'labels/L47') return new Response('{"error":{"message":"Invalid Credentials"}}', {status: 401});
             return route.startsWith('labels/') ? new Response('{"messagesTotal":3}') : undefined;
         },
     });

@@ -8,7 +8,7 @@ import { deleteEmails } from './cleanup';
 import { saveEmailAttachments } from './attachments';
 import { listBounces, readSentRecipientGroups } from './bounces';
 import { listSignatures, readSignatureHtml } from './signatures';
-import { readTemplateEmails, saveTemplateEmail } from './templates';
+import { listTemplates, saveTemplate } from './templates';
 import type { Backend } from '../backend';
 
 export const windowsBackend: Backend = {
@@ -31,6 +31,6 @@ export const windowsBackend: Backend = {
     readSentRecipientGroups,
     listSignatures,
     readSignatureHtml,
-    readTemplateEmails,
-    saveTemplateEmail,
+    listTemplates,
+    saveTemplate,
 };

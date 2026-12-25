@@ -37,7 +37,7 @@ import {
     senderSnippet,
 } from './scripts';
 import { failureTag, OutlookError } from '../errors';
-import { folderLeafName, isOutgoingRoot, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
+import { isOutgoingRoot, MAILBOX_ROOT, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
 import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
 import type { EmailRef } from '../types';
 
@@ -186,8 +186,9 @@ export async function readSelectedEmail(): Promise<RawEmail> {
  */
 export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
     const acct = await resolveMacAccount(request.account);
-    // AppleScript reaches a child folder by name, so a path entry narrows to its leaf.
-    const onlyNames = `{${request.includeFolders.map(folderLeafName).filter(Boolean).map(asString).join(', ')}}`;
+    // As the walk builds them, from the Inbox's own name down.
+    const onlyPaths = request.includeFolders.map(({ rootId, segments }) =>
+        [...(rootId === MAILBOX_ROOT ? [] : ['rootName']), ...segments.map(asString)].join(` & ${AS_LIST_SEP} & `));
     // An IMAP profile nests Sent, Drafts, Deleted and Junk UNDER the Inbox. The walk
     // skips them, by the profile's id where there is one, else through the account.
     const skipIds = NON_INCOMING_ROOTS
@@ -203,7 +204,7 @@ export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
         .join('\n');
 
     // Pass 1: path, id, subject and time, for every folder under the Inbox.
-    const indexed = splitRecords(await runOsaScript(`on scanFolder(theFolder, prefix, cutoff, skipIds, onlyNames, inScope)
+    const indexed = splitRecords(await runOsaScript(`on scanFolder(theFolder, thePath, cutoff, skipIds, onlyPaths, inScope)
     set out to ""
     set idList to {}
     set subjList to {}
@@ -229,7 +230,7 @@ export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
         if hasTimes then set d to item i of timeList
         -- One with no readable time is kept, or a folder of them would look empty.
         if d is missing value or d is not less than cutoff then
-            set out to out & ${asRow(['prefix', '(item i of idList as string)', '(item i of subjList)', 'my isoDate(d)'])}
+            set out to out & ${asRow(['thePath', '(item i of idList as string)', '(item i of subjList)', 'my isoDate(d)'])}
         end if
     end repeat
     repeat with f in subs
@@ -242,11 +243,9 @@ export async function searchInbox(request: SearchRequest): Promise<RawEmail[]> {
             try
                 set childName to (name of f) as string
             end try
-            set childScope to (count of onlyNames) is 0
-            try
-                if onlyNames contains childName then set childScope to true
-            end try
-            set out to out & my scanFolder(f, prefix & ${AS_LIST_SEP} & childName, cutoff, skipIds, onlyNames, childScope)
+            set childPath to thePath & ${AS_LIST_SEP} & childName
+            set childScope to (count of onlyPaths) is 0 or onlyPaths contains childPath
+            set out to out & my scanFolder(f, childPath, cutoff, skipIds, onlyPaths, childScope)
         end if
     end repeat
     return out
@@ -258,15 +257,12 @@ ${rootFolderSnippet(acct, 'inbox', 'rootInbox')}
     set rootName to (name of rootInbox) as string
     set skipIds to {}
 ${skipIds}
-    set onlyNames to ${onlyNames}
+    set onlyPaths to {${onlyPaths.join(', ')}}
 end tell
 -- The Inbox itself is read when no folder is named, or when it is.
-set rootScope to (count of onlyNames) is 0
-try
-    if onlyNames contains rootName then set rootScope to true
-end try
+set rootScope to (count of onlyPaths) is 0 or onlyPaths contains rootName
 set cutoff to (current date) - (${asInt(request.daysBack)} * days)
-return my scanFolder(rootInbox, rootName, cutoff, skipIds, onlyNames, rootScope)`, 'scan'));
+return my scanFolder(rootInbox, rootName, cutoff, skipIds, onlyPaths, rootScope)`, 'scan'));
 
     const likeRe = request.subjectLike ? new RegExp(subjectGlobSource(request.subjectLike), 'i') : null;
     const candidates = indexed

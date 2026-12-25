@@ -54,26 +54,17 @@ function probeCases() {
         readEmail: () => outlook.readEmail(EMAIL),
         openEmail: () => outlook.openEmail(EMAIL),
         listFolders: () => outlook.listFolders(PROBE),
-        listMailboxFolders: () => outlook.listFolders(PROBE, {from: 'mailbox'}),
+        listInboxFolders: () => outlook.listFolders(PROBE, {inboxOnly: true}),
         moveEmails: () => outlook.moveEmails(PROBE, [PROBE, 'other'], `Clients\\${PROBE}`, {createIfMissing: true}),
-        listDrafts: () => outlook.listDrafts(PROBE, {limit: 10}),
+        listDrafts: () => outlook.listDrafts(PROBE),
         sendDrafts: () => outlook.sendDrafts(PROBE, [PROBE]),
         deleteDrafts: () => outlook.deleteDrafts(PROBE, [PROBE]),
         deleteEmails: () => outlook.deleteEmails(PROBE, [PROBE]),
         saveEmailAttachments: () => outlook.saveEmailAttachments(EMAIL, [PROBE, 'b.pdf'], {destDir}),
         listBounces: () => outlook.listBounces(PROBE, {daysBack: 10}),
         readBounceReport: () => outlook.readBounceReport(PROBE),
-        readTemplateEmails: () => outlook.readTemplateEmails(PROBE, {
-            folder: PROBE,
-            subject: PROBE,
-            includeBody: false
-        }),
-        readTemplateEmailsWithBody: () => outlook.readTemplateEmails(PROBE, {folder: PROBE, includeBody: true}),
-        saveTemplateEmail: () => outlook.saveTemplateEmail(PROBE, {
-            subject: PROBE,
-            htmlBody: '<p>x</p>',
-            folder: PROBE
-        }),
+        listTemplates: () => outlook.listTemplates(PROBE, PROBE),
+        saveTemplate: () => outlook.saveTemplate(PROBE, {subject: PROBE, htmlBody: '<p>x</p>'}),
     };
 }
 
@@ -261,7 +252,9 @@ test('every reader decodes the same row into the same email', async () => {
         senderEmail: 'jo@x.com', receivedTime: '2026-08-01 09:30', attachmentNames: ['a.pdf', ''],
         body: b64('Agréé – “ok”.\r\n\r\n-----Original Message-----\r\nFrom: us'),
     };
-    const email = {...row, body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: us'};
+    const email = {
+        ...row, attachmentNames: ['a.pdf'], body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: us',
+    };
     // ConvertTo-Json unwraps a list of one, so the listings are given it that way.
     for (const read of [o => o.listEmails('me@x.com'), o => o.searchInbox('me@x.com')]) {
         assert.deepEqual((await decode(read, [row])).result, [email]);
@@ -294,8 +287,50 @@ test('a draft is listed with its own text apart from the thread it answers, as a
         ...row, toEmails: ['jo@x.com'], body: 'Agréé – “ok”.', quoted: '-----Original Message-----\nFrom: Jo',
     }]);
     assert.match(scripts[0], /\$includeBody = \$true\n/);
-    const {result: some} = await decode(o => o.listDrafts('me@x.com', {limit: 1}), [row, {...row, entryId: 'D2'}]);
-    assert.deepEqual(some.map(d => d.entryId), ['D1'], 'the script gives them newest first');
+});
+
+test('a listing gives a colleague\'s address, as a search does, and outgoing mail who it went to', async () => {
+    const incoming = await decode(o => o.listEmails('me@x.com'), [[]]);
+    const search = await decode(o => o.searchInbox('me@x.com'), [[]]);
+    for (const {scripts: [script]} of [incoming, search]) {
+        assert.match(script, /\$item\.Sender\.GetExchangeUser\(\)\.PrimarySmtpAddress/);
+    }
+    const {scripts: [sent]} = await decode(o => o.listEmails('me@x.com', {folder: 'Sent Items'}), [[]]);
+    assert.match(sent, /\$who = \[string\]\$item\.To/);
+    assert.doesNotMatch(sent, /SenderName|GetExchangeUser/);
+});
+
+test('listing the Inbox alone never walks the rest of the mailbox', async () => {
+    const script = async options => (await decode(o => o.listFolders('me@x.com', options), [[]])).scripts[0];
+    assert.match(await script(), /GetRootFolder\(\)\.Folders/);
+    const inbox = await script({inboxOnly: true});
+    assert.doesNotMatch(inbox, /GetRootFolder/);
+    // Outside any try: an Inbox that can't be reached is an error, not an empty list.
+    assert.match(inbox, /\nAdd-Folder \(\$store\.GetDefaultFolder\(6\)\) 1\n/);
+});
+
+test('a search compares whole folder paths, from the Inbox or from the top of the mailbox', async () => {
+    const paths = async includeFolders => {
+        const {scripts: [script]} = await decode(o => o.searchInbox('me@x.com', {includeFolders}), [[]]);
+        assert.match(script, /\[void\]\$inScope\.Add\(\$everyFolder -or \(\$onlyPaths -contains \(Get-FolderPath \$sub\)\)\)/);
+        return [/\$everyFolder = (\S+)/.exec(script)[1], /\$onlyPaths = (.*)/.exec(script)[1]];
+    };
+    assert.deepEqual(await paths([]), ['$true', '@()']);
+    assert.deepEqual(await paths(['Clients\\2026', 'Inbox', '\\\\me@x.com\\Posteingang\\Kunden']), ['$false',
+        "@(($inboxPath + '\\Clients' + '\\2026'), ($inboxPath), ($topPath + '\\Posteingang' + '\\Kunden'))"]);
+});
+
+test('a template is read with the markers in it, and a missing folder names the ones there are', async () => {
+    const row = {
+        entryId: 'T1',
+        subject: 'Reply',
+        htmlBody: '<p>[[YES]]Ok {{NOTE}}[[/YES]]</p>',
+        lastModified: '2026-08-01 09:30'
+    };
+    const {result, scripts: [script]} = await decode(o => o.listTemplates('me@x.com', 'reply'), [row]);
+    assert.deepEqual(result, [{...row, sections: ['YES'], placeholders: ['NOTE']}]);
+    assert.match(script, /\$folder = Find-FolderByName \$root 'Templates' 3/);
+    assert.match(script, /throw "\[outlook-bridge:NOT_FOUND:folder\] There is no Templates folder in \$target\. Top-level folders: \$\(\$names -join ', '\)"/);
 });
 
 test('a delete reports what went, or in a dry run would, and each failure beside why', async () => {

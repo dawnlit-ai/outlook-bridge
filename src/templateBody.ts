@@ -64,7 +64,7 @@ export interface TemplateMarkers {
     placeholders: string[];
 }
 
-/** Takes a template's HTML, or the plain text Outlook makes of it. */
+/** Takes a template's HTML, or its plain text. */
 export function findTemplateMarkers(body: string): TemplateMarkers {
     const text = stripToText(body || '');
     const opened: string[] = [];
@@ -91,15 +91,12 @@ export function findTemplateMarkers(body: string): TemplateMarkers {
 }
 
 /**
- * Any marker or placeholder, paired or not. PowerShell scans with it too, so .NET has to
- * read it the same way.
+ * Every marker still in a body, paired or not: the last check, so that a half-deleted one
+ * stops the send.
  */
-export const MARKER_TOKEN_SOURCE = `\\[\\[\\s*/?\\s*${NAME}\\s*\\]\\]|\\{\\{\\s*${NAME}\\s*\\}\\}`;
-
-/** Every marker still in a body: the last check, so that a half-deleted one stops the send. */
 function markerTokens(body: string): string[] {
     const text = stripToText(body || '');
-    const re = new RegExp(MARKER_TOKEN_SOURCE, 'g');
+    const re = new RegExp(`\\[\\[\\s*/?\\s*${NAME}\\s*\\]\\]|\\{\\{\\s*${NAME}\\s*\\}\\}`, 'g');
     const found: string[] = [];
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
@@ -213,22 +210,6 @@ function lineSpan(html: string, at: Span): Span {
 export function findTokens(html: string, tokens: readonly string[]): string[] {
     const text = stripToText(html || '');
     return tokens.filter(token => markerRegex(token).test(text));
-}
-
-/**
- * `{Token}`s still in the visible text of a filled-in body: misspelled, or never
- * supplied. A leftover `{{TOKEN}}` is reported as `{TOKEN}`.
- */
-export function findUnfilledTokens(html: string): string[] {
-    const text = stripToText((html || '').replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ''));
-    const found: string[] = [];
-    const re = /\{\s*([A-Za-z][A-Za-z0-9 _-]{0,30})\s*\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-        const token = `{${m[1].trim()}}`;
-        if (!found.includes(token)) found.push(token);
-    }
-    return found;
 }
 
 export interface ComposeOptions {

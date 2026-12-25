@@ -79,7 +79,10 @@ const CASES = {
         responses: [row('INBOX' + LS + 'Clients', '1263', 'Invoice 42', '2026-08-01 09:30')],
     },
     searchInboxNoBody: {
-        run: () => outlook.searchInbox(ACCOUNT, {includeBody: false, includeFolders: ['Clients']}),
+        run: () => outlook.searchInbox(ACCOUNT, {
+            includeBody: false,
+            includeFolders: ['Clients\\2026', 'Inbox', `\\\\${ACCOUNT}\\Posteingang\\Kunden`],
+        }),
         responses: [row('INBOX', '1263', 'Hello', '2026-08-01 09:30')],
     },
     readSelectedEmail: {
@@ -92,12 +95,12 @@ const CASES = {
     },
     openEmail: {run: () => outlook.openEmail({entryId: '1263'})},
     listFolders: {run: () => outlook.listFolders(ACCOUNT)},
-    listMailboxFolders: {run: () => outlook.listFolders(ACCOUNT, {from: 'mailbox'})},
+    listInboxFolders: {run: () => outlook.listFolders(ACCOUNT, {inboxOnly: true})},
     moveEmails: {
         run: () => outlook.moveEmails(ACCOUNT, ['1263', '1264'], "Clients\\Bob's mail\\2026", {createIfMissing: true}),
         responses: [row('true', '1263:1300')],
     },
-    listDrafts: {run: () => outlook.listDrafts(ACCOUNT, {limit: 50})},
+    listDrafts: {run: () => outlook.listDrafts(ACCOUNT)},
     deleteDrafts: {run: () => outlook.deleteDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
     sendDrafts: {run: () => outlook.sendDrafts(ACCOUNT, ['1263']), responses: [row('1')]},
     deleteEmails: {run: () => outlook.deleteEmails(ACCOUNT, ['1263'])},
@@ -120,17 +123,13 @@ const CASES = {
         responses: ['', '', row('1263', 'Rate request', '2026-08-01 09:30')],
     },
     listSignatures: {run: () => outlook.listSignatures()},
-    readSignatureHtml: {run: () => outlook.readSignatureHtml('Default "work"')},
-    readTemplateEmails: {
-        run: () => outlook.readTemplateEmails(ACCOUNT, {subject: 'Rate reply'}),
-        responses: [row('1', 'Templates') + row('1263', 'Rate reply', '2026-08-01 09:30')],
+    readSignatureHtml: {run: () => outlook.readSignatureHtml('Default "work"'), responses: ['<b>Jo</b>']},
+    listTemplates: {
+        run: () => outlook.listTemplates(ACCOUNT, 'Rate reply'),
+        responses: [row('1263', 'Rate reply', '2026-08-01 09:30')],
     },
-    readTemplateEmailsNoBody: {
-        run: () => outlook.readTemplateEmails(ACCOUNT, {includeBody: false}),
-        responses: [row('1', 'Templates') + row('1263', 'Rate reply', '2026-08-01 09:30')],
-    },
-    saveTemplateEmail: {
-        run: () => outlook.saveTemplateEmail(ACCOUNT, {subject: 'Rate reply', htmlBody: '<p>{{SIGNATURE}}</p>'}),
+    saveTemplate: {
+        run: () => outlook.saveTemplate(ACCOUNT, {subject: 'Rate reply', htmlBody: '<p>{{SIGNATURE}}</p>'}),
         responses: [row('Templates', 'false')],
     },
 };
@@ -159,7 +158,7 @@ test('every operation generates its scripts without throwing', async () => {
 });
 
 test('the two-pass readers really do reach their second pass', async () => {
-    for (const name of ['listEmails', 'searchInbox', 'listBounces', 'readTemplateEmails', 'saveEmailAttachments']) {
+    for (const name of ['listEmails', 'searchInbox', 'listBounces', 'listTemplates', 'saveEmailAttachments']) {
         assert.ok((await scriptsOf(name)).length >= 2, `${name} stopped after one script`);
     }
     assert.equal((await scriptsOf('readBounceReport')).length, 4, 'two folders of bounces, then Sent Items in two passes');

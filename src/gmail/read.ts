@@ -10,7 +10,7 @@ import {
 } from '../backend';
 import type { EmailRef, MailFolder } from '../types';
 import { type GmailAccess, GmailSession, QUOTA_COST } from './client';
-import { findFolder, folderOf, type GmailFolder, inboxOf, isNamed, readFolders } from './labels';
+import { findFolder, folderOf, followRef, type GmailFolder, inboxOf, readFolders } from './labels';
 import { attachmentNames, bodyText, type GmailMessage, header, recipientsOf, senderOf, stamp } from './message';
 
 export const DAY_MS = 86_400_000;
@@ -175,16 +175,16 @@ export async function fetchAll<T, M>(
 // ── Operations ───────────────────────────────────────────────────────────
 
 export async function listFolders(access: GmailAccess, request: ListFoldersRequest): Promise<MailFolder[]> {
-    const session = await openSession(access, request.account, 'standard');
-    const top = await readFolders(session);
+    const session = await openSession(access, request.account, 'scan');
     const rows: { folder: GmailFolder; depth: number }[] = [];
-    const walk = (parent: GmailFolder, depth: number): void => {
-        for (const folder of parent.children) {
+    const walk = (folders: readonly GmailFolder[], depth: number): void => {
+        for (const folder of folders) {
             rows.push({ folder, depth });
-            if (depth < FOLDER_DEPTH) walk(folder, depth + 1);
+            if (depth < FOLDER_DEPTH) walk(folder.children, depth + 1);
         }
     };
-    walk(request.from === 'mailbox' ? top : inboxOf(top), 1);
+    const top = await readFolders(session);
+    walk(request.inboxOnly ? [inboxOf(top)] : top.children, 1);
     return session.map(rows, async ({ folder, depth }) => {
         // A label's count isn't in the list of labels: each has to be asked for.
         const { messagesTotal = 0 } = folder.labelId
@@ -228,12 +228,14 @@ export async function searchInbox(access: GmailAccess, request: SearchRequest): 
     const cutoff = Date.now() - request.daysBack * DAY_MS;
 
     // A named folder doesn't bring those above or below it.
+    const top = await readFolders(session);
+    const named = request.includeFolders.map(ref => followRef(top, ref).folder);
     const folders: GmailFolder[] = [];
     const walk = (folder: GmailFolder): void => {
-        if (request.includeFolders.length === 0 || isNamed(folder, request.includeFolders)) folders.push(folder);
+        if (named.length === 0 || named.includes(folder)) folders.push(folder);
         folder.children.forEach(walk);
     };
-    walk(inboxOf(await readFolders(session)));
+    walk(inboxOf(top));
 
     // An email with two labels is in two folders: the first one walked has it.
     const walkedIn = new Map<string, GmailFolder>();

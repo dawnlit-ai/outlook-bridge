@@ -83,8 +83,7 @@ end tell`, 'standard');
             folderPath,
         };
     });
-    drafts.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
-    return drafts.slice(0, request.limit);
+    return drafts.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
 }
 
 /**

@@ -11,27 +11,24 @@ const OPERATIONS = [
     'getAccounts', 'listEmails', 'searchInbox', 'readEmail', 'readSelectedEmail', 'openEmail', 'locateEmail',
     'sendEmail', 'replyToEmail', 'listFolders', 'moveEmails', 'deleteEmails', 'listDrafts', 'sendDrafts',
     'deleteDrafts', 'saveEmailAttachments', 'listBounces', 'readBounceReport', 'listSignatures', 'readSignatureHtml',
-    'readTemplateEmails', 'saveTemplateEmail',
+    'listTemplates', 'saveTemplate',
 ];
 
 test('the package exports the two ways in, and little else', () => {
     assert.deepEqual(Object.keys(index).sort(), [
-        'OutlookError', 'createGmailBridge', 'createOutlookBridge', 'findTokens', 'findUnfilledTokens',
-        'parseGoogleClient', 'removeTokenLine', 'replaceToken',
+        'OutlookError', 'createGmailBridge', 'createOutlookBridge', 'parseGoogleClient', 'removeTokenLine', 'replaceToken',
     ]);
 });
 
+/** What a Gmail bridge needs of its app, with no mailbox signed in to. */
+const GMAIL_APP = {
+    appName: 'A', client: () => null, open: () => undefined,
+    store: {load: () => [], save: () => undefined, remove: () => undefined},
+};
+
 test('a bridge has every operation, whichever way it was made', () => {
     assert.deepEqual(Object.keys(createOperations(null)).sort(), [...OPERATIONS].sort());
-    const gmail = index.createGmailBridge(
-        {
-            appName: 'A', client: () => null, store: {
-                load: () => [], save() {
-                }, remove() {
-                }
-            }, open() {
-            }
-        });
+    const gmail = index.createGmailBridge(GMAIL_APP);
     const bridges = [index.createOutlookBridge(), gmail, gmail.withOptions({timeoutMs: 1})];
     for (const bridge of bridges) {
         for (const name of OPERATIONS) assert.equal(typeof bridge[name], 'function', name);
@@ -121,6 +118,10 @@ test('a scoped config survives awaits inside the scope, and never leaks between 
     assert.equal(getConfig().timeoutMs, undefined);
 });
 
-test('settings of the wrong type are refused as INVALID_REQUEST', () => {
+test('settings of the wrong type are refused as INVALID_REQUEST, on either kind of bridge', () => {
     assert.throws(() => index.createOutlookBridge({timeoutMs: 'soon'}), error => error.code === 'INVALID_REQUEST');
+    assert.throws(() => index.createGmailBridge({
+        ...GMAIL_APP,
+        timeoutMs: 'soon'
+    }), error => error.code === 'INVALID_REQUEST');
 });

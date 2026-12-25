@@ -24,13 +24,10 @@ export interface Email extends EmailRef {
     subject: string;
     /** In a listing of Sent Items, Outbox or Drafts, this and `senderEmail` are the RECIPIENT's. */
     senderName: string;
-    /**
-     * An SMTP address, except that `listEmails` on Windows gives a sender in the same
-     * Exchange organization by an X.500 name.
-     */
+    /** An SMTP address, unless an Exchange sender's can't be looked up. */
     senderEmail: string;
     receivedTime: string;
-    /** Not saved to disk — pass the ones you want to saveEmailAttachments. */
+    /** Not saved to disk — pass the ones you want to saveEmailAttachments. One with no name is left out. */
     attachmentNames: string[];
     /** The sender's own text, without the thread it quotes; '' when `includeBody` was false. */
     body: string;
@@ -40,9 +37,10 @@ export interface Email extends EmailRef {
 
 export interface ListEmailsOptions {
     /**
-     * Read this folder instead of the Inbox, without its subfolders: one under the Inbox
-     * ('Invoices', 'Invoices\Paid'), a well-known one ('Sent Items', 'Drafts', …), or a
-     * full path, which reaches one beside the Inbox too ('\\mailbox\Processed').
+     * Read this folder instead of the Inbox, without its subfolders: a path under the Inbox
+     * ('Invoices', 'Invoices\Paid'), a well-known folder or a path under one ('Sent Items',
+     * 'Deleted Items\2026'), or a full path, which reaches one beside the Inbox too
+     * ('\\mailbox\Processed').
      */
     folder?: string;
     /** Only mail from the last this-many days. Default 60. */
@@ -59,9 +57,9 @@ export interface SearchInboxOptions {
     /** Subject glob, ignoring case: `*` is any run, `?` one character, e.g. '*invoice*'. */
     subjectLike?: string;
     /**
-     * Scan only these folders, by full path or bare name, ignoring case; macOS compares
-     * only a path's last name. A folder's subfolders, and the Inbox itself, have to be
-     * named too. Sent, Drafts, Deleted, Junk and the Outbox are never scanned.
+     * Scan only these folders, each named as in `ListEmailsOptions.folder`; one that isn't
+     * there is passed over. A folder's subfolders, and the Inbox itself, have to be named
+     * too. Sent, Drafts, Deleted, Junk and the Outbox are never scanned.
      */
     includeFolders?: readonly string[];
     /** Read each match's text. Default true; false makes a scan much lighter. */
@@ -70,8 +68,8 @@ export interface SearchInboxOptions {
 
 /**
  * What was kept about an email, for finding it again once its id no longer resolves:
- * Outlook rewrites the id whenever an email moves. Needs at least two of `subject`,
- * `sender` and `receivedTime`, since a subject alone names a whole thread.
+ * Outlook rewrites the id whenever an email moves. Needs at least two of the three, since
+ * a subject alone names a whole thread.
  */
 export interface EmailDescription {
     /** Compared without reply and forward prefixes, spacing or case. */
@@ -83,10 +81,6 @@ export interface EmailDescription {
     sender?: string;
     /** `yyyy-MM-dd HH:mm` as a listing reported it, or just the day. */
     receivedTime?: string;
-    /** The mailbox to search. Default: every account, the one `folderPath` names first. */
-    emailAccount?: string;
-    /** The folderPath a listing reported. Only decides which mailbox is searched first. */
-    folderPath?: string;
 }
 
 // ── Sending and replying ─────────────────────────────────────────────────
@@ -104,25 +98,22 @@ export type Recipients = string | readonly string[];
  */
 export type ComposeAs = 'window' | 'draft' | 'send';
 
-/** What a new email and a reply are both written from. */
+/** What a new email and a reply are both written from: `htmlBody` or a `template`, never both. */
 export interface ComposeParams {
     /**
-     * The new text, as HTML. Needed unless `templateSubject` is given, and wins over it.
-     * A new email keeps the whole document, its `<head>` styles too; a reply takes only
-     * what is in `<body>`.
+     * The new text, as HTML. A new email keeps the whole document, its `<head>` styles too;
+     * a reply takes only what is in `<body>`.
      */
     htmlBody?: string;
-    /**
-     * Write it from the template email with this subject, saved in the mailbox. A new
-     * email still has its own `subject`.
-     */
-    templateSubject?: string;
-    /** Folder holding the template. Default 'Templates'. */
-    templateFolder?: string;
-    /** The [[SECTION]] of the template to keep. Required if it has any. */
-    templateSection?: string;
-    /** `{{PLACEHOLDER}}` → HTML substituted into the composed body. */
-    templatePlaceholders?: Readonly<Record<string, string>>;
+    /** A template email saved in the mailbox. A new email still has its own `subject`. */
+    template?: {
+        /** Its subject, ignoring case. */
+        subject: string;
+        /** The [[SECTION]] to keep. Required if it has any. */
+        section?: string;
+        /** `{{PLACEHOLDER}}` → HTML to put there. Required for each it has but `{{SIGNATURE}}`. */
+        placeholders?: Readonly<Record<string, string>>;
+    };
     /**
      * An Outlook signature, by the name `listSignatures` reports: put in the body's
      * `{{SIGNATURE}}`, or else below the new text. Outlook adds none of its own.
@@ -184,27 +175,13 @@ export interface ItemFailure {
 }
 
 // ── Folders ──────────────────────────────────────────────────────────────
-export interface ListFoldersOptions {
-    /**
-     * `inbox` (the default) lists the folders under the Inbox; `mailbox` lists every mail
-     * folder, the Inbox and Sent Items among them. Hidden folders, calendars, contacts
-     * and tasks are left out.
-     */
-    from?: 'inbox' | 'mailbox';
-}
-
 export interface MailFolder {
     name: string;
     /** E.g. `\\mailbox\Inbox\Invoices`. */
     folderPath: string;
     itemCount: number;
-    /** 1 = directly under where the listing starts, 2 = below that, … */
+    /** 1 = at the top of the mailbox, as the Inbox is, 2 = below that, … */
     depth: number;
-}
-
-export interface MoveEmailsOptions {
-    /** Create the destination, with any folder missing on the way to it. Default false. */
-    createIfMissing?: boolean;
 }
 
 export interface MovedEmail {
@@ -222,11 +199,6 @@ export interface MoveEmailsResult {
 }
 
 // ── Deleting mail ────────────────────────────────────────────────────────
-export interface DeleteEmailsOptions {
-    /** Report which emails the ids lead to, without deleting anything. Default false. */
-    dryRun?: boolean;
-}
-
 export interface DeletedEmail {
     entryId: string;
     subject: string;
@@ -257,13 +229,6 @@ export interface OutlookDraft {
     folderPath: string;
 }
 
-export interface ListDraftsOptions {
-    /** Newest-first cap. Default: all of them. */
-    limit?: number;
-    /** Read each draft's text. Default true. */
-    includeBody?: boolean;
-}
-
 export interface SendDraftsResult {
     sent: number;
     failed: ItemFailure[];
@@ -275,11 +240,6 @@ export interface DeleteDraftsResult {
 }
 
 // ── Attachments ──────────────────────────────────────────────────────────
-export interface SaveAttachmentOptions {
-    /** Directory to save into, created if absent. Default: a fresh private one for each call. */
-    destDir?: string;
-}
-
 export interface SavedAttachment {
     /** Where it was written. A name already taken gets a number added; nothing is overwritten. */
     path: string;
@@ -293,11 +253,6 @@ export interface SavedAttachment {
 }
 
 // ── Bounces ──────────────────────────────────────────────────────────────
-export interface BounceOptions {
-    /** How many days back to scan. Default 30. */
-    daysBack?: number;
-}
-
 export interface Bounce {
     entryId: string;
     subject: string;
@@ -331,24 +286,11 @@ export interface BounceReport {
 }
 
 // ── Template emails ──────────────────────────────────────────────────────
-export interface ReadTemplatesOptions {
-    /** Folder holding the templates, searched for up to 3 levels deep. Default 'Templates'. */
-    folder?: string;
-    /** Return only the template with this subject, ignoring case. */
-    subject?: string;
-    /** Return each full HTML body. Default true; false returns previews. */
-    includeBody?: boolean;
-    /** Newest-first cap, 1–200. Default 20. */
-    limit?: number;
-}
-
 export interface TemplateEmail {
     entryId: string;
     subject: string;
-    /** Full HTML body with embedded (cid:) images removed; '' without includeBody. */
+    /** With embedded (cid:) images removed. */
     htmlBody: string;
-    /** Short plain-text preview; '' with includeBody. */
-    bodyPreview: string;
     /** Its [[SECTION]] names. */
     sections: string[];
     /** Its `{{PLACEHOLDER}}` names. */
@@ -356,20 +298,9 @@ export interface TemplateEmail {
     lastModified: string;
 }
 
-export interface TemplateFolderResult {
-    folderFound: boolean;
-    /** '' when it wasn't found. */
-    folderPath: string;
-    templates: TemplateEmail[];
-    /** When the folder wasn't found: the mailbox's top-level folder names. */
-    availableFolders: string[];
-}
-
 export interface SaveTemplateParams {
     subject: string;
     htmlBody: string;
-    /** Folder to save into, created at the mailbox root if absent. Default 'Templates'. */
-    folder?: string;
 }
 
 export interface SaveTemplateResult {
@@ -413,7 +344,7 @@ export interface OutlookBridge {
      * Every field given has to agree: null rather than a guess. It comes without its
      * text.
      */
-    locateEmail(description: EmailDescription): Promise<Email | null>;
+    locateEmail(emailAccount: string, description: EmailDescription): Promise<Email | null>;
 
     /** Write a new email: open it for review, file it as a draft, or send it. */
     sendEmail(emailAccount: string, params: SendEmailParams): Promise<SendEmailResult>;
@@ -421,8 +352,17 @@ export interface OutlookBridge {
     /** Reply from `emailAccount`, with the new text above the quoted original. */
     replyToEmail(emailAccount: string, email: EmailRef, params: ReplyEmailParams): Promise<ReplyEmailResult>;
 
-    /** The folders under the Inbox, or with `from: 'mailbox'` every mail folder. */
-    listFolders(emailAccount: string, options?: ListFoldersOptions): Promise<MailFolder[]>;
+    /**
+     * Every mail folder, each before those under it, and the Inbox first of all. Hidden
+     * folders, calendars, contacts and tasks are left out.
+     */
+    listFolders(
+        emailAccount: string,
+        options?: {
+            /** Only the Inbox and what is under it: much faster in a large mailbox. Default false. */
+            inboxOnly?: boolean;
+        },
+    ): Promise<MailFolder[]>;
 
     /**
      * File emails into a folder, named as in `ListEmailsOptions.folder`. Outlook gives
@@ -432,18 +372,30 @@ export interface OutlookBridge {
         emailAccount: string,
         entryIds: readonly string[],
         folder: string,
-        options?: MoveEmailsOptions,
+        options?: {
+            /** Create the destination, with any folder missing on the way to it. Default false. */
+            createIfMissing?: boolean;
+        },
     ): Promise<MoveEmailsResult>;
 
     /** Delete mail into Deleted Items. Mail in any other mailbox is refused. */
     deleteEmails(
         emailAccount: string,
         entryIds: readonly string[],
-        options?: DeleteEmailsOptions,
+        options?: {
+            /** Report which emails the ids lead to, without deleting anything. Default false. */
+            dryRun?: boolean;
+        },
     ): Promise<DeleteEmailsResult>;
 
     /** The account's drafts, newest first. */
-    listDrafts(emailAccount: string, options?: ListDraftsOptions): Promise<OutlookDraft[]>;
+    listDrafts(
+        emailAccount: string,
+        options?: {
+            /** Read each draft's text. Default true. */
+            includeBody?: boolean;
+        },
+    ): Promise<OutlookDraft[]>;
 
     /** Send the named drafts. Each has to be one of this account's. */
     sendDrafts(emailAccount: string, entryIds: readonly string[]): Promise<SendDraftsResult>;
@@ -451,28 +403,49 @@ export interface OutlookBridge {
     /** Delete the named drafts into Deleted Items. Each has to be one of this account's. */
     deleteDrafts(emailAccount: string, entryIds: readonly string[]): Promise<DeleteDraftsResult>;
 
-    /** Save attachments from one email to disk, in the order named. */
+    /**
+     * Save attachments from one email to disk, in the order named. Where two share a name,
+     * naming it twice saves both.
+     */
     saveEmailAttachments(
         email: EmailRef,
         fileNames: readonly string[],
-        options?: SaveAttachmentOptions,
+        options?: {
+            /** Directory to save into, created if absent. Default: a fresh private one for each call. */
+            destDir?: string;
+        },
     ): Promise<SavedAttachment[]>;
 
     /** The bounce-backs in the Inbox. To clear them away, pass their ids to deleteEmails. */
-    listBounces(emailAccount: string, options?: BounceOptions): Promise<Bounce[]>;
+    listBounces(
+        emailAccount: string,
+        options?: {
+            /** How many days back to scan. Default 30. */
+            daysBack?: number;
+        },
+    ): Promise<Bounce[]>;
 
     /** Which sent messages bounced, and for whom, by the bounces in the Inbox and Deleted Items. */
-    readBounceReport(emailAccount: string, options?: BounceOptions): Promise<BounceReport>;
+    readBounceReport(
+        emailAccount: string,
+        options?: {
+            /** How many days back to scan, Sent Items too. Default 30. */
+            daysBack?: number;
+        },
+    ): Promise<BounceReport>;
 
     /** The names of the Outlook signatures on this machine. */
     listSignatures(): Promise<string[]>;
 
-    /** A signature's HTML; '' when there is none by that name. */
+    /** A signature's HTML. */
     readSignatureHtml(name: string): Promise<string>;
 
-    /** The template emails saved in a mailbox folder. */
-    readTemplateEmails(emailAccount: string, options?: ReadTemplatesOptions): Promise<TemplateFolderResult>;
+    /**
+     * The template emails in the mailbox's Templates folder, newest first, or only those
+     * with this subject, ignoring case.
+     */
+    listTemplates(emailAccount: string, subject?: string): Promise<TemplateEmail[]>;
 
-    /** Save a new template email. Always adds; never overwrites. */
-    saveTemplateEmail(emailAccount: string, template: SaveTemplateParams): Promise<SaveTemplateResult>;
+    /** Save a new template email, making the Templates folder if there is none. Never overwrites. */
+    saveTemplate(emailAccount: string, template: SaveTemplateParams): Promise<SaveTemplateResult>;
 }

@@ -14,7 +14,7 @@ import { deleteEmails } from './cleanup';
 import { saveEmailAttachments } from './attachments';
 import { listBounces, readSentRecipientGroups } from './bounces';
 import { listSignatures, readSignatureHtml } from './signatures';
-import { readTemplateEmails, saveTemplateEmail } from './templates';
+import { listTemplates, saveTemplate } from './templates';
 import type { Backend } from '../backend';
 
 export const macBackend: Backend = {
@@ -37,6 +37,6 @@ export const macBackend: Backend = {
     readSentRecipientGroups,
     listSignatures,
     readSignatureHtml,
-    readTemplateEmails,
-    saveTemplateEmail,
+    listTemplates,
+    saveTemplate,
 };

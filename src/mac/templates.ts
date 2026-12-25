@@ -9,14 +9,12 @@ import {
     field,
     runOsaScript,
     splitFields,
-    splitList,
     splitRecords,
     summaryFields,
 } from './run';
 import {
     accountLookupSnippet,
     FIND_FOLDER_HANDLER,
-    folderChainSnippet,
     macFolderPath,
     messageByIdSnippet,
     resolveMacAccount,
@@ -25,30 +23,27 @@ import {
 import {
     EMBEDDED_IMAGE_SOURCE,
     MAX_TEMPLATE_HTML,
-    TEMPLATE_PREVIEW_CHARS,
+    noTemplateFolder,
+    TEMPLATE_FOLDER,
     TEMPLATE_SEARCH_DEPTH,
 } from '../shared/templateLimits';
+import { failureTag } from '../errors';
 import { findTemplateMarkers } from '../templateBody';
-import type { ReadTemplatesRequest, SaveTemplateRequest } from '../backend';
-import type { SaveTemplateResult, TemplateEmail, TemplateFolderResult } from '../types';
+import type { ListTemplatesRequest, SaveTemplateRequest } from '../backend';
+import type { SaveTemplateResult, TemplateEmail } from '../types';
 
-function stripEmbeddedImages(html: string): string {
-    return html.replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '');
-}
+/** `theFolder` as the template folder, or `missing value`. Requires `rootFolder`, and FIND_FOLDER_HANDLER. */
+const FIND_TEMPLATE_FOLDER = `set theFolder to my findFolderByName(rootFolder, ${asString(TEMPLATE_FOLDER)}, ${asInt(TEMPLATE_SEARCH_DEPTH)})`;
 
-/**
- * Bodies are read in a second pass, for the chosen templates only: a whole folder of
- * Word-sized ones overruns the output limit.
- */
-export async function readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult> {
+/** Indexed first, so that only the bodies of the templates wanted are read. */
+export async function listTemplates(request: ListTemplatesRequest): Promise<TemplateEmail[]> {
     const acct = await resolveMacAccount(request.account);
-    // Pass 1: find the folder and index it.
-    const records = splitRecords(await runOsaScript(`${FIND_FOLDER_HANDLER}
+    const index = splitRecords(await runOsaScript(`${FIND_FOLDER_HANDLER}
 tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
 ${rootFolderSnippet(acct, 'root folder', 'rootFolder')}
 end tell
-set theFolder to my findFolderByName(rootFolder, ${asString(request.folder)}, ${asInt(TEMPLATE_SEARCH_DEPTH)})
+${FIND_TEMPLATE_FOLDER}
 tell application "Microsoft Outlook"
     if theFolder is missing value then
         set names to {}
@@ -57,7 +52,7 @@ tell application "Microsoft Outlook"
                 set end of names to (name of f) as string
             end try
         end repeat
-        return ${asRow(['"0"', 'my sanitizeList(names)'])}
+        error ${asString(failureTag('NOT_FOUND', 'folder') + noTemplateFolder(request.account))} & my joinList(names, ", ")
     end if
     set idList to id of every message of theFolder
     set subjList to subject of every message of theFolder
@@ -67,9 +62,7 @@ tell application "Microsoft Outlook"
         set modList to {}
     end try
     set hasMods to ((count of modList) is (count of idList))
-    -- The folder may be nested, so its whole chain is reported.
-${folderChainSnippet('    ')}
-    set out to ${asRow(['"1"', 'my sanitizeList(chainNames)'])}
+    set out to ""
     repeat with i from 1 to (count of idList)
         set modAt to ""
         if hasMods then set modAt to my isoDate(item i of modList)
@@ -78,63 +71,39 @@ ${folderChainSnippet('    ')}
     return out
 end tell`, 'standard'));
 
-    const header = splitFields(records[0] ?? '');
-    if (field(header, 0) !== '1') {
-        return { folderFound: false, folderPath: '', templates: [], availableFolders: splitList(field(header, 1)) };
-    }
-    const chain = splitList(field(header, 1)).reverse();
-    const folderPath = chain.length
-        ? macFolderPath(request.account, chain[0], chain.slice(1))
-        : macFolderPath(request.account, request.folder, []);
-    const wanted = (request.subject ?? '').toLowerCase();
-    const chosen = records.slice(1)
+    const wanted = request.subject?.toLowerCase();
+    const chosen = index
         .map(record => {
             const parts = splitFields(record);
-            return { id: field(parts, 0), subject: field(parts, 1).trim(), lastModified: field(parts, 2) };
+            return { entryId: field(parts, 0), subject: field(parts, 1).trim(), lastModified: field(parts, 2) };
         })
-        // Newest first, before the cap.
-        .sort((a, b) => b.lastModified.localeCompare(a.lastModified))
-        .filter(item => !wanted || item.subject.toLowerCase() === wanted)
-        .slice(0, request.limit);
-    if (chosen.length === 0) return { folderFound: true, folderPath, templates: [], availableFolders: [] };
+        .filter(({ subject }) => !wanted || subject.toLowerCase() === wanted)
+        .sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+    if (chosen.length === 0) return [];
 
-    // Pass 2: the bodies.
-    const bodyProperty = request.includeBody ? 'content' : 'plain text content';
-    const bodies = new Map<string, string>();
-    const raw = await runOsaScript(`tell application "Microsoft Outlook"
+    const bodies = new Map(splitRecords(await runOsaScript(`tell application "Microsoft Outlook"
     set out to ""
-    repeat with theId in ${asIdList(chosen.map(item => item.id))}
+    repeat with theId in ${asIdList(chosen.map(({ entryId }) => entryId))}
 ${messageByIdSnippet('        ')}
         if theMsg is not missing value then
             set bodyText to ""
             try
-                set bodyText to (${bodyProperty} of theMsg) as string
+                set bodyText to (content of theMsg) as string
             end try
             set out to out & ${asRow(['(theId as string)', 'bodyText'])}
         end if
     end repeat
     return out
-end tell`, 'standard');
-    for (const record of splitRecords(raw)) {
+end tell`, 'standard')).map(record => {
         const parts = splitFields(record);
-        bodies.set(field(parts, 0), field(parts, 1));
-    }
-
-    const templates: TemplateEmail[] = chosen.map(item => {
-        const body = bodies.get(item.id) ?? '';
-        const html = request.includeBody ? stripEmbeddedImages(body).slice(0, MAX_TEMPLATE_HTML) : '';
-        const markers = findTemplateMarkers(request.includeBody ? html : body);
-        return {
-            entryId: item.id,
-            subject: item.subject,
-            htmlBody: html,
-            bodyPreview: request.includeBody ? '' : body.trim().slice(0, TEMPLATE_PREVIEW_CHARS),
-            sections: markers.sections,
-            placeholders: markers.placeholders,
-            lastModified: item.lastModified,
-        };
+        return [field(parts, 0), field(parts, 1)] as const;
+    }));
+    return chosen.map(({ entryId, subject, lastModified }) => {
+        const htmlBody = (bodies.get(entryId) ?? '')
+            .replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '')
+            .slice(0, MAX_TEMPLATE_HTML);
+        return { entryId, subject, htmlBody, ...findTemplateMarkers(htmlBody), lastModified };
     });
-    return { folderFound: true, folderPath, templates, availableFolders: [] };
 }
 
 /**
@@ -144,7 +113,7 @@ end tell`, 'standard');
  * it made, then moved. Either way one that wasn't filed is deleted, not left behind as a
  * stray draft.
  */
-export async function saveTemplateEmail(request: SaveTemplateRequest): Promise<SaveTemplateResult> {
+export async function saveTemplate(request: SaveTemplateRequest): Promise<SaveTemplateResult> {
     const acct = await resolveMacAccount(request.account);
     const properties = `{subject:${asString(request.subject)}, content:${asString(request.htmlBody)}}`;
     const parts = summaryFields(await runOsaScript(`${FIND_FOLDER_HANDLER}
@@ -152,11 +121,11 @@ tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
 ${rootFolderSnippet(acct, 'root folder', 'rootFolder')}
 end tell
-set theFolder to my findFolderByName(rootFolder, ${asString(request.folder)}, ${asInt(TEMPLATE_SEARCH_DEPTH)})
+${FIND_TEMPLATE_FOLDER}
 tell application "Microsoft Outlook"
     set wasCreated to false
     if theFolder is missing value then
-        set theFolder to (make new mail folder at rootFolder with properties {name:${asString(request.folder)}})
+        set theFolder to (make new mail folder at rootFolder with properties {name:${asString(TEMPLATE_FOLDER)}})
         set wasCreated to true
     end if
     set notFiled to "Outlook did not file the template in '" & (name of theFolder) & "'."
@@ -193,7 +162,7 @@ tell application "Microsoft Outlook"
     return ${asRow(['(name of theFolder as string)', '(wasCreated as string)'])}
 end tell`, 'standard'));
     return {
-        folderPath: macFolderPath(request.account, field(parts, 0) || request.folder, []),
+        folderPath: macFolderPath(request.account, field(parts, 0) || TEMPLATE_FOLDER, []),
         folderCreated: boolField(parts, 1),
     };
 }

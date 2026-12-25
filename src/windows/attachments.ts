@@ -38,7 +38,10 @@ function Get-UniqueSavePath([string]$dir, [string]$name) {
 }
 `;
 
-/** Every name is matched before anything is written, so one bad name leaves no files behind. */
+/**
+ * Every name is matched before anything is written, so one bad name leaves no files
+ * behind. Matched as `pickAttachments` does.
+ */
 export async function saveEmailAttachments(request: SaveAttachmentsRequest): Promise<SavedAttachment[]> {
     const notFound = attachmentNotFoundMessage({
         fileName: '$wanted',
@@ -59,23 +62,29 @@ try { $senderName = [string]$item.SenderName } catch {}
 $received = ''
 try { $received = ${stampPs('$item.ReceivedTime')} } catch {}
 $attachments = @()
-foreach ($att in $item.Attachments) { $attachments += $att }
+$names = @()
+foreach ($att in $item.Attachments) {
+    $name = ''
+    try { $name = [string]$att.FileName } catch {}
+    $attachments += $att
+    $names += $name
+}
 $picks = @()
+$picked = @{}
 foreach ($wanted in ${psArray(request.fileNames)}) {
-    $found = $null
-    foreach ($att in $attachments) { if ([string]$att.FileName -ceq $wanted) { $found = $att; break } }
-    if ($found -eq $null) {
-        $normalized = ($wanted -replace '\\s+', ' ').Trim()
-        foreach ($att in $attachments) {
-            if ((([string]$att.FileName) -replace '\\s+', ' ').Trim() -ieq $normalized) { $found = $att; break }
-        }
-    }
-    if ($found -eq $null) {
-        $present = (@($attachments | ForEach-Object { [string]$_.FileName }) -join ', ')
+    $normalized = ($wanted -replace '\\s+', ' ').Trim()
+    $matching = @()
+    for ($i = 0; $i -lt $names.Count; $i++) { if ($names[$i] -ceq $wanted) { $matching += $i } }
+    for ($i = 0; $i -lt $names.Count; $i++) { if (($names[$i] -replace '\\s+', ' ').Trim() -ieq $normalized) { $matching += $i } }
+    if ($matching.Count -eq 0) {
+        $present = @($names | Where-Object { $_ }) -join ', '
         if (-not $present) { $present = '(none)' }
         throw "${failureTag('NOT_FOUND', 'attachment')}${notFound}"
     }
-    $picks += $found
+    $index = $matching[0]
+    foreach ($i in $matching) { if (-not $picked.ContainsKey($i)) { $index = $i; break } }
+    $picked[$index] = $true
+    $picks += $attachments[$index]
 }
 $rows = @()
 foreach ($att in $picks) {

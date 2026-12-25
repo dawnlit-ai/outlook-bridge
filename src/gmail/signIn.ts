@@ -3,6 +3,7 @@
 // sign-ins; this package writes neither down.
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { hasCode, OutlookError } from '../errors';
+import type { BridgeOptions } from '../runtime';
 import { causeOf, type GmailAccess } from './client';
 import { listenForRedirect, type PendingRedirect } from './redirect';
 
@@ -42,8 +43,8 @@ export interface GmailSignInStore {
     remove(email: string): void | Promise<void>;
 }
 
-/** What a Gmail bridge needs of the app it is in. */
-export interface GmailOptions {
+/** What a Gmail bridge needs of the app it is in, and the settings any bridge takes. */
+export interface GmailOptions extends BridgeOptions {
     /** The app's name, for the page the browser ends on. */
     appName: string;
     store: GmailSignInStore;

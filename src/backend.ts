@@ -16,7 +16,7 @@ import type {
     SaveTemplateResult,
     SendDraftsResult,
     SendEmailResult,
-    TemplateFolderResult,
+    TemplateEmail,
 } from './types';
 
 export interface AccountRequest {
@@ -33,7 +33,7 @@ export interface MailFolderRef {
     segments: string[];
 }
 
-/** An email with its quoted thread still in `body`. */
+/** An email with its quoted thread still in `body`, and '' for an attachment with no name. */
 export type RawEmail = Omit<Email, 'quoted'>;
 
 /** A draft, likewise. */
@@ -73,12 +73,16 @@ export interface ListEmailsRequest extends AccountRequest {
 export interface SearchRequest extends AccountRequest {
     readonly daysBack: number;
     readonly subjectLike?: string;
-    readonly includeFolders: readonly string[];
+    /**
+     * Empty for every folder under the Inbox. Each starts from the Inbox, or from the top
+     * of a mailbox that calls its Inbox something else.
+     */
+    readonly includeFolders: readonly MailFolderRef[];
     readonly includeBody: boolean;
 }
 
 export interface ListFoldersRequest extends AccountRequest {
-    readonly from: 'inbox' | 'mailbox';
+    readonly inboxOnly: boolean;
 }
 
 export interface EntryIdsRequest extends AccountRequest {
@@ -97,14 +101,12 @@ export interface DeleteEmailsRequest extends EntryIdsRequest {
 }
 
 export interface ListDraftsRequest extends AccountRequest {
-    /** Undefined for all of them. */
-    readonly limit?: number;
     readonly includeBody: boolean;
 }
 
 export interface SaveAttachmentsRequest {
     readonly email: EmailRef;
-    /** Non-empty; matched exactly first, then ignoring case and whitespace. */
+    /** Non-empty; matched as `pickAttachments` does. */
     readonly fileNames: readonly string[];
     /** An existing directory. */
     readonly destDir: string;
@@ -129,16 +131,12 @@ export interface SentRecipientGroup {
     recipients: string[];
 }
 
-export interface ReadTemplatesRequest extends AccountRequest {
-    readonly folder: string;
-    readonly limit: number;
-    readonly includeBody: boolean;
-    /** Only the template with this subject, ignoring case. */
+export interface ListTemplatesRequest extends AccountRequest {
+    /** Only the templates with this subject, ignoring case. */
     readonly subject?: string;
 }
 
 export interface SaveTemplateRequest extends AccountRequest {
-    readonly folder: string;
     readonly subject: string;
     readonly htmlBody: string;
 }
@@ -164,6 +162,7 @@ export interface Backend {
 
     replyToEmail(request: ReplyRequest): Promise<ReplyEmailResult>;
 
+    /** The Inbox and what is under it first. */
     listFolders(request: ListFoldersRequest): Promise<MailFolder[]>;
 
     moveEmails(request: MoveRequest): Promise<MoveEmailsResult>;
@@ -188,7 +187,8 @@ export interface Backend {
     /** '' when there is no signature by that name. */
     readSignatureHtml(name: string): Promise<string>;
 
-    readTemplateEmails(request: ReadTemplatesRequest): Promise<TemplateFolderResult>;
+    /** Newest first. NOT_FOUND, naming the folders there are, when there is no template folder. */
+    listTemplates(request: ListTemplatesRequest): Promise<TemplateEmail[]>;
 
-    saveTemplateEmail(request: SaveTemplateRequest): Promise<SaveTemplateResult>;
+    saveTemplate(request: SaveTemplateRequest): Promise<SaveTemplateResult>;
 }

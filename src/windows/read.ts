@@ -1,4 +1,4 @@
-import { psArray, psBool, psInt, psString, runPowerShell, runPowerShellJson } from './run';
+import { psBool, psInt, psString, runPowerShell, runPowerShellJson } from './run';
 import {
     accountScript,
     BODY_B64_PS,
@@ -12,9 +12,9 @@ import {
     stampPs,
 } from './scripts';
 import { base64Text, record, str, toArray } from './json';
-import { FolderId, isOutgoingRoot, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
+import { FolderId, isOutgoingRoot, MAILBOX_ROOT, NON_INCOMING_ROOTS, subjectGlobSource } from '../mail';
 import { failureTag } from '../errors';
-import type { ListEmailsRequest, RawEmail, SearchRequest } from '../backend';
+import type { ListEmailsRequest, MailFolderRef, RawEmail, SearchRequest } from '../backend';
 import type { EmailRef } from '../types';
 
 /**
@@ -26,9 +26,9 @@ function dateProperty(rootId: number): string {
     return isOutgoingRoot(rootId) ? 'SentOn' : 'ReceivedTime';
 }
 
-/** `$item`'s attachment names, unnamed ones included: a name's position is its attachment's. */
+/** `$item`'s attachment names. An embedded object can throw when asked for its own, which must not cost the rest. */
 const ATTACHMENT_NAMES_PS = `$attachmentNames = @()
-try { foreach ($att in $item.Attachments) { $attachmentNames += [string]$att.FileName } } catch {}`;
+try { foreach ($att in $item.Attachments) { try { $attachmentNames += [string]$att.FileName } catch {} } } catch {}`;
 
 function emailRow(value: unknown): RawEmail {
     const row = record(value);
@@ -45,9 +45,17 @@ function emailRow(value: unknown): RawEmail {
     };
 }
 
+/** Outgoing mail reports who it went TO; "from" is always the mailbox itself. */
+const WHO_PS = {
+    outgoing: `try { $who = [string]$item.To } catch {}
+    $whoEmail = $who`,
+    incoming: `try { $who = [string]$item.SenderName } catch {}
+${SENDER_SMTP_PS}
+    $whoEmail = $senderSmtp`,
+} as const;
+
 export async function listEmails(request: ListEmailsRequest): Promise<RawEmail[]> {
     const dateProp = dateProperty(request.folder.rootId);
-    const outgoing = isOutgoingRoot(request.folder.rootId);
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${NAMED_STORE_PS}
 ${mailScopeScript(request.folder, request.folderLabel)}
@@ -71,15 +79,7 @@ for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
     if ($includeBody) { try { $bodyRaw = [string]$item.Body } catch {} }
 ${ATTACHMENT_NAMES_PS}
     $who = ''
-    $whoEmail = ''
-    if (${psBool(outgoing)}) {
-        # Outgoing mail reports who it went TO; "from" is always the mailbox itself.
-        try { $who = [string]$item.To } catch {}
-        $whoEmail = $who
-    } else {
-        try { $who = [string]$item.SenderName } catch {}
-        try { $whoEmail = [string]$item.SenderEmailAddress } catch {}
-    }
+    ${WHO_PS[isOutgoingRoot(request.folder.rootId) ? 'outgoing' : 'incoming']}
     $rows += [PSCustomObject]@{
         entryId         = [string]$item.EntryID
         storeId         = $storeId
@@ -139,6 +139,19 @@ ${WHOLE_EMAIL_PS}`, 'quick');
     return { ...read, entryId: read.entryId || email.entryId };
 }
 
+/** Binds `$everyFolder`, and `$onlyPaths` to the `FolderPath` of each folder named. Requires `$inbox`. */
+function searchScopeScript(folders: readonly MailFolderRef[]): string {
+    if (folders.length === 0) return '$everyFolder = $true\n$onlyPaths = @()';
+    const paths = folders.map(({ rootId, segments }) => {
+        const root = rootId === MAILBOX_ROOT ? '$topPath' : '$inboxPath';
+        return `(${[root, ...segments.map(segment => psString(`\\${segment}`))].join(' + ')})`;
+    });
+    return `$everyFolder = $false
+$inboxPath = Get-FolderPath $inbox
+$topPath = Get-FolderPath ($store.GetRootFolder())
+$onlyPaths = @(${paths.join(', ')})`;
+}
+
 /**
  * The window is checked again on each item, as Restrict is not reliable across stores. So
  * is `subjectLike`, whose query in the store is only an optimization: IMAP stores accept
@@ -162,31 +175,21 @@ foreach ($role in @(${NON_INCOMING_ROOTS.map(psInt).join(', ')})) {
         if ($roleFolder -ne $null) { $skipIds[[string]$roleFolder.EntryID] = $true }
     } catch {}
 }
-$onlyNames = ${psArray(request.includeFolders)}
-function Test-FolderNamed([string]$name, [string]$path, $list) {
-    foreach ($entry in $list) {
-        if ($name -ieq $entry -or $path -ieq $entry) { return $true }
-    }
-    return $false
+# A '/' in a folder's name reads as a separator in the path it is asked for by, so it does here too.
+function Get-FolderPath($folder) {
+    try { return ([string]$folder.FolderPath).Replace('/', '\\') } catch { return '' }
 }
+${searchScopeScript(request.includeFolders)}
 # The walk passes through folders nobody named, to reach a nested one somebody did.
-$rootName = ''
-try { $rootName = [string]$inbox.Name } catch {}
-$rootPath = ''
-try { $rootPath = [string]$inbox.FolderPath } catch {}
 $folders = [System.Collections.ArrayList]@($inbox)
-$inScope = [System.Collections.ArrayList]@(($onlyNames.Count -eq 0) -or (Test-FolderNamed $rootName $rootPath $onlyNames))
+$inScope = [System.Collections.ArrayList]@($everyFolder -or ($onlyPaths -contains $inboxPath))
 $walked = 0
 while ($walked -lt $folders.Count) {
     try {
         foreach ($sub in $folders[$walked].Folders) {
             if ($skipIds.ContainsKey([string]$sub.EntryID)) { continue }
-            $subName = ''
-            try { $subName = [string]$sub.Name } catch {}
-            $subPath = ''
-            try { $subPath = [string]$sub.FolderPath } catch {}
             [void]$folders.Add($sub)
-            [void]$inScope.Add(($onlyNames.Count -eq 0) -or (Test-FolderNamed $subName $subPath $onlyNames))
+            [void]$inScope.Add($everyFolder -or ($onlyPaths -contains (Get-FolderPath $sub)))
         }
     } catch {}
     $walked++

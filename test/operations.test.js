@@ -59,18 +59,6 @@ test('a full folder path to the Inbox itself names the Inbox root', async () => 
     assert.deepEqual(last('listEmails').args[0].folder, {rootId: 6, rootLabel: 'Inbox', segments: []});
 });
 
-test('listFolders starts at the Inbox unless asked for the top of the mailbox', async () => {
-    const {outlook, last, calls} = setup();
-    await outlook.listFolders(ACCOUNT);
-    assert.deepEqual(last('listFolders').args[0], {account: ACCOUNT, from: 'inbox'});
-    await outlook.listFolders(ACCOUNT, {from: 'mailbox'});
-    assert.deepEqual(last('listFolders').args[0], {account: ACCOUNT, from: 'mailbox'});
-    const before = calls.length;
-    await assert.rejects(outlook.listFolders(ACCOUNT, {from: 'root'}),
-        error => error.code === 'INVALID_REQUEST' && /'inbox', 'mailbox' \(got 'root'\)/.test(error.message));
-    assert.equal(calls.length, before);
-});
-
 test('arguments of the wrong type never reach the backend', async () => {
     const {outlook, calls} = setup();
     await rejectsWith(outlook.listEmails(ACCOUNT, {daysBack: '7; Remove-Item x'}), 'INVALID_REQUEST');
@@ -78,6 +66,15 @@ test('arguments of the wrong type never reach the backend', async () => {
     await rejectsWith(outlook.searchInbox(ACCOUNT, {subjectLike: /not a glob/}), 'INVALID_REQUEST');
     await rejectsWith(outlook.moveEmails(ACCOUNT, 'not-an-array', 'Archive'), 'INVALID_REQUEST');
     assert.equal(calls.length, 0);
+});
+
+test('listFolders gives the whole mailbox unless asked for the Inbox alone', async () => {
+    const {outlook, last} = setup();
+    await outlook.listFolders(ACCOUNT);
+    assert.deepEqual(last('listFolders').args[0], {account: ACCOUNT, inboxOnly: false});
+    await outlook.listFolders(ACCOUNT, {inboxOnly: true});
+    assert.deepEqual(last('listFolders').args[0], {account: ACCOUNT, inboxOnly: true});
+    await rejectsWith(outlook.listFolders(ACCOUNT, {inboxOnly: 'yes'}), 'INVALID_REQUEST');
 });
 
 test('searchInbox normalizes its options', async () => {
@@ -90,8 +87,25 @@ test('searchInbox normalizes its options', async () => {
     const [request] = last('searchInbox').args;
     assert.equal(request.daysBack, 60);
     assert.equal(request.subjectLike, '*invoice*');
-    assert.deepEqual(request.includeFolders, ['Clients']);
+    assert.deepEqual(request.includeFolders, [{rootId: 6, rootLabel: 'Inbox', segments: ['Clients']}]);
     assert.equal(request.includeBody, false);
+});
+
+test('a search names its folders as every other call does, and refuses one it never looks in', async () => {
+    const {outlook, last, calls} = setup();
+    const named = ['Clients\\2026', '\\\\me@example.com\\Inbox', '\\\\me@example.com\\Posteingang\\Kunden'];
+    await outlook.searchInbox(ACCOUNT, {includeFolders: named});
+    const {includeFolders} = last('searchInbox').args[0];
+    for (const [i, folder] of named.entries()) {
+        await outlook.listEmails(ACCOUNT, {folder});
+        assert.deepEqual(includeFolders[i], last('listEmails').args[0].folder, folder);
+    }
+    const before = calls.length;
+    for (const folder of ['Sent Items', 'Deleted Items\\2026', '\\\\me@example.com\\Drafts']) {
+        await assert.rejects(outlook.searchInbox(ACCOUNT, {includeFolders: ['Clients', folder]}),
+            error => error.code === 'INVALID_REQUEST' && error.message.includes(`'${folder}'`), folder);
+    }
+    assert.equal(calls.length, before, 'not searched as though nothing had been named');
 });
 
 test('whatever reads an email gives the same thing: the sender\'s text whole, apart from the thread it quotes', async () => {
@@ -103,20 +117,26 @@ test('whatever reads an email gives the same thing: the sender\'s text whole, ap
         senderName: 'Jo',
         senderEmail: 'jo@x.com',
         receivedTime: '2026-09-01 10:00',
-        attachmentNames: ['a.pdf'],
+        // One with no name can't be asked for by it.
+        attachmentNames: ['a.pdf', '', ' '],
         body: `${'a'.repeat(20_000)}\n\n-----Original Message-----\n${'q'.repeat(20_000)}`,
     });
     const {outlook, last} = setup({
-        getAccounts: () => [ACCOUNT], listEmails: () => [raw], searchInbox: () => [raw],
+        listEmails: () => [raw], searchInbox: () => [raw],
         readEmail: () => raw, readSelectedEmail: () => raw,
     });
-    const email = {...raw, body: 'a'.repeat(20_000), quoted: `-----Original Message-----\n${'q'.repeat(20_000)}`};
+    const email = {
+        ...raw,
+        attachmentNames: ['a.pdf'],
+        body: 'a'.repeat(20_000),
+        quoted: `-----Original Message-----\n${'q'.repeat(20_000)}`,
+    };
     assert.deepEqual(await outlook.readEmail({entryId: 'E1', storeId: ' S1 ', subject: 'ignored'}), email);
     assert.deepEqual(last('readEmail').args, [{entryId: 'E1', storeId: 'S1'}]);
     assert.deepEqual(await outlook.readSelectedEmail(), email);
     assert.deepEqual(await outlook.listEmails(ACCOUNT), [email]);
     assert.deepEqual(await outlook.searchInbox(ACCOUNT), [email]);
-    assert.deepEqual(await outlook.locateEmail({subject: 'S', sender: 'jo@x.com'}), email);
+    assert.deepEqual(await outlook.locateEmail(ACCOUNT, {subject: 'S', sender: 'jo@x.com'}), email);
 });
 
 test('a search answers newest first, whatever order the folders were walked in', async () => {
@@ -145,57 +165,53 @@ const match = fields => rawEmail({entryId: 'X', storeId: 'S', ...fields});
 
 test('locateEmail needs two fields to tell an email from its thread', async () => {
     const {outlook, calls} = setup();
-    await rejectsWith(outlook.locateEmail({subject: 'RE: Offer'}), 'INVALID_REQUEST');
-    await rejectsWith(outlook.locateEmail({subject: 'RE: Offer', receivedTime: 'last Tuesday'}), 'INVALID_REQUEST');
+    await rejectsWith(outlook.locateEmail(ACCOUNT, {subject: 'RE: Offer'}), 'INVALID_REQUEST');
+    await rejectsWith(outlook.locateEmail(ACCOUNT, {
+        subject: 'RE: Offer',
+        receivedTime: 'last Tuesday'
+    }), 'INVALID_REQUEST');
+    await rejectsWith(outlook.locateEmail({subject: 'RE: Offer', sender: 'jo@x.com'}), 'INVALID_REQUEST');
     assert.equal(calls.length, 0);
 });
 
-test('locateEmail narrows the search, starts with the mailbox the folder names, and prefers the exact minute', async () => {
-    const searched = [];
-    const {outlook} = setup({
-        getAccounts: () => ['me@example.com', 'team@example.com'],
-        searchInbox: request => {
-            searched.push(request);
-            if (request.account !== 'team@example.com') return [];
-            return [
-                match({
-                    entryId: 'DAY',
-                    subject: 'RE: FW: Rate for Savannah',
-                    senderEmail: 'jo@x.com',
-                    receivedTime: '2026-09-01 08:00'
-                }),
-                match({
-                    entryId: 'MIN',
-                    subject: 'Re: Rate for Savannah',
-                    senderEmail: 'Jo@X.com',
-                    receivedTime: '2026-09-01 14:32'
-                }),
-                match({
-                    entryId: 'OTHER',
-                    subject: 'RE: Rate for Savannah',
-                    senderEmail: 'amy@x.com',
-                    receivedTime: '2026-09-01 14:32'
-                }),
-            ];
-        },
+test('locateEmail narrows the search of the mailbox named, and prefers the exact minute', async () => {
+    const {outlook, last} = setup({
+        searchInbox: () => [
+            match({
+                entryId: 'DAY',
+                subject: 'RE: FW: Rate for Savannah',
+                senderEmail: 'jo@x.com',
+                receivedTime: '2026-09-01 08:00'
+            }),
+            match({
+                entryId: 'MIN',
+                subject: 'Re: Rate for Savannah',
+                senderEmail: 'Jo@X.com',
+                receivedTime: '2026-09-01 14:32'
+            }),
+            match({
+                entryId: 'OTHER',
+                subject: 'RE: Rate for Savannah',
+                senderEmail: 'amy@x.com',
+                receivedTime: '2026-09-01 14:32'
+            }),
+        ],
     });
-    const found = await outlook.locateEmail({
+    const found = await outlook.locateEmail('team@example.com', {
         subject: 'RE: Rate for Savannah',
         sender: 'Jo Doe <jo@x.com>',
         receivedTime: '2026-09-01T14:32',
-        folderPath: '\\\\team@example.com\\Inbox\\Savannah',
     });
     assert.equal(found.entryId, 'MIN');
-    assert.equal(searched.length, 1, 'the named mailbox answered, so no other was searched');
-    assert.equal(searched[0].account, 'team@example.com');
-    assert.equal(searched[0].subjectLike, '*Rate for Savannah*');
-    assert.equal(searched[0].includeBody, false);
-    assert.ok(searched[0].daysBack >= 2);
+    const [searched] = last('searchInbox').args;
+    assert.equal(searched.account, 'team@example.com');
+    assert.equal(searched.subjectLike, '*Rate for Savannah*');
+    assert.equal(searched.includeBody, false);
+    assert.ok(searched.daysBack >= 2);
 });
 
 test('locateEmail returns null rather than an email that disagrees on any field', async () => {
     const {outlook} = setup({
-        getAccounts: () => ['me@example.com'],
         searchInbox: () => [match({
             subject: 'RE: Offer',
             senderName: 'Amy',
@@ -203,26 +219,10 @@ test('locateEmail returns null rather than an email that disagrees on any field'
             receivedTime: '2026-09-01 10:00'
         })],
     });
-    assert.equal(await outlook.locateEmail({subject: 'Offer', sender: 'jo@x.com'}), null);
-    assert.equal(await outlook.locateEmail({subject: 'Offer', receivedTime: '2026-09-02'}), null);
-    const byName = await outlook.locateEmail({sender: 'amy', receivedTime: '2026-09-01 10:00'});
+    assert.equal(await outlook.locateEmail(ACCOUNT, {subject: 'Offer', sender: 'jo@x.com'}), null);
+    assert.equal(await outlook.locateEmail(ACCOUNT, {subject: 'Offer', receivedTime: '2026-09-02'}), null);
+    const byName = await outlook.locateEmail(ACCOUNT, {sender: 'amy', receivedTime: '2026-09-01 10:00'});
     assert.equal(byName.senderEmail, 'amy@x.com');
-});
-
-test('locateEmail skips a mailbox it cannot read, and fails only when none could be', async () => {
-    const {outlook} = setup({
-        getAccounts: () => ['broken@example.com', 'me@example.com'],
-        searchInbox: request => {
-            if (request.account === 'broken@example.com') throw new Error('store offline');
-            return [match({entryId: 'OK', subject: 'Offer', senderEmail: 'jo@x.com'})];
-        },
-    });
-    assert.equal((await outlook.locateEmail({subject: 'Offer', sender: 'jo@x.com'})).entryId, 'OK');
-    await assert.rejects(outlook.locateEmail({
-        subject: 'Offer',
-        sender: 'jo@x.com',
-        emailAccount: 'broken@example.com'
-    }), /store offline/);
 });
 
 // ── Sending ──────────────────────────────────────────────────────────────
@@ -336,6 +336,16 @@ test('sendEmail checks the request before reading a signature, and names the one
     assert.ok(!calls.some(call => call.name === 'sendEmail'), 'nothing is sent unsigned');
 });
 
+test('a signature is read whole, and one that is not there is missing here as it is when composing', async () => {
+    const {outlook} = setup({
+        readSignatureHtml: name => name === 'Work' ? SIGNATURE_FILE : '',
+        listSignatures: () => ['Work'],
+    });
+    assert.equal(await outlook.readSignatureHtml('Work'), SIGNATURE_FILE);
+    await assert.rejects(outlook.readSignatureHtml('Home'),
+        error => error.code === 'NOT_FOUND' && error.kind === 'signature' && /are: Work\./.test(error.message));
+});
+
 const SECTIONED_TEMPLATE = [
     '<html><head><style>p{margin:0}</style></head><body>',
     '<p>Hello,</p>',
@@ -346,43 +356,24 @@ const SECTIONED_TEMPLATE = [
     '</body></html>',
 ].join('');
 
-const templateFolder = (htmlBody, placeholders) => request => ({
-    folderFound: true,
-    folderPath: '\\\\me\\Templates',
-    templates: [{
-        entryId: 'T1',
-        subject: 'Notice',
-        htmlBody,
-        bodyPreview: '',
-        sections: ['YES', 'NO'],
-        placeholders,
-        lastModified: ''
-    }],
-    availableFolders: [],
-    request,
-});
+/** A mailbox with one template, `Notice`. */
+const oneTemplate = htmlBody => ({subject}) => subject && subject !== 'Notice' ? [] : [{
+    entryId: 'T1', subject: 'Notice', htmlBody, sections: [], placeholders: [], lastModified: '',
+}];
 
 test('sendEmail writes a new email from a template, keeping its whole document', async () => {
     const {outlook, last, calls} = setup({
-        readTemplateEmails: templateFolder(SECTIONED_TEMPLATE, ['NOTE', 'SIGNATURE']),
+        listTemplates: oneTemplate(SECTIONED_TEMPLATE),
         readSignatureHtml: () => SIGNATURE_FILE,
     });
     await outlook.sendEmail(ACCOUNT, {
         to: 'ops@example.com',
         subject: 'B/L 123 received',
-        templateSubject: 'Notice',
-        templateSection: 'yes',
-        templatePlaceholders: {NOTE: 'ETA 5-Oct.'},
+        template: {subject: ' Notice ', section: 'yes', placeholders: {NOTE: 'ETA 5-Oct.'}},
         signatureName: 'Work',
         as: 'draft',
     });
-    assert.deepEqual(calls.find(call => call.name === 'readTemplateEmails').args[0], {
-        account: ACCOUNT,
-        folder: 'Templates',
-        limit: 50,
-        includeBody: true,
-        subject: 'Notice',
-    });
+    assert.deepEqual(calls.find(call => call.name === 'listTemplates').args, [{account: ACCOUNT, subject: 'Notice'}]);
     const [request] = last('sendEmail').args;
     assert.equal(request.subject, 'B/L 123 received', 'the email keeps its own subject, not the template’s');
     assert.match(request.htmlBody, /^<html><head><style>p\{margin:0\}<\/style><\/head><body>/);
@@ -395,42 +386,68 @@ test('sendEmail writes a new email from a template, keeping its whole document',
 
 test('a template with no signature placeholder is signed inside its document', async () => {
     const {outlook, last} = setup({
-        readTemplateEmails: templateFolder('<html><body><p>Hello</p></body></html>', []),
+        listTemplates: oneTemplate('<html><body><p>Hello</p></body></html>'),
         readSignatureHtml: () => SIGNATURE_FILE,
     });
     await outlook.sendEmail(ACCOUNT, {
         subject: 's',
-        templateSubject: 'Notice',
+        template: {subject: 'Notice'},
         signatureName: 'Work'
     });
     assert.equal(last('sendEmail').args[0].htmlBody, '<html><body><p>Hello</p><br><b>Jo</b></body></html>');
 });
 
 test('sendEmail refuses a template it cannot fill, sending nothing', async () => {
-    const {outlook, calls} = setup({readTemplateEmails: templateFolder(SECTIONED_TEMPLATE, ['NOTE', 'SIGNATURE'])});
+    const {outlook, calls} = setup({listTemplates: oneTemplate(SECTIONED_TEMPLATE)});
     await rejectsWith(outlook.sendEmail(ACCOUNT, {
-        subject: 's', templateSubject: 'Notice', templateSection: 'YES',
+        subject: 's', template: {subject: 'Notice', section: 'YES'},
     }), 'INVALID_REQUEST');
     assert.ok(!calls.some(call => call.name === 'sendEmail'));
 });
 
-test('sendEmail needs a body or a template, and checks the request before reading either', async () => {
+test('a template that is not there names the ones that are, and a blank one is no template', async () => {
+    const {outlook, calls} = setup({listTemplates: oneTemplate(' ')});
+    const send = subject => outlook.sendEmail(ACCOUNT, {subject: 's', template: {subject}});
+    await assert.rejects(send('Nope'), error => error.code === 'NOT_FOUND' && error.kind === 'template' && /there: Notice\./.test(error.message));
+    await assert.rejects(send('Notice'), error => error.code === 'NOT_FOUND' && /empty/.test(error.message));
+    assert.ok(!calls.some(call => call.name === 'sendEmail'));
+});
+
+test('an email is written from a body or a template, one of the two, checked before either is read', async () => {
     const {outlook, calls} = setup();
-    await rejectsWith(outlook.sendEmail(ACCOUNT, {subject: 's'}), 'INVALID_REQUEST');
-    await rejectsWith(outlook.sendEmail(ACCOUNT, {
-        subject: 's', templateSubject: 'Notice', as: 'send',
-    }), 'INVALID_REQUEST');
-    // Placeholders with nothing to fill them in: refused as an email, not a reply.
-    await assert.rejects(outlook.sendEmail(ACCOUNT, {
-        subject: 's', htmlBody: '', templatePlaceholders: {NOTE: 'x'},
-    }), error => error.code === 'INVALID_REQUEST' && /email/.test(error.message) && !/reply/i.test(error.message));
+    const [email, reply] = [
+        params => outlook.sendEmail(ACCOUNT, {subject: 's', ...params}),
+        params => outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, params),
+    ];
+    for (const write of [email, reply]) {
+        await assert.rejects(write({}), error => error.code === 'INVALID_REQUEST' && /needs either htmlBody or a template/.test(error.message));
+        await assert.rejects(write({htmlBody: '<p>x</p>', template: {subject: 'Notice'}}),
+            error => error.code === 'INVALID_REQUEST' && /not both/.test(error.message));
+        for (const template of ['Notice', {}, {subject: ' '}, {subject: 'Notice', placeholders: {NOTE: 1}}]) {
+            await rejectsWith(write({template}), 'INVALID_REQUEST');
+        }
+    }
+    await rejectsWith(email({template: {subject: 'Notice'}, as: 'send'}), 'INVALID_REQUEST');
+    await rejectsWith(reply({htmlBody: '  '}), 'INVALID_REQUEST');
     assert.equal(calls.length, 0);
 });
 
-test('a body of its own with nothing to fill keeps a {{…}} it holds as text', async () => {
+test('a new email may start blank, for a person to write in its window', async () => {
     const {outlook, last} = setup();
-    await outlook.sendEmail(ACCOUNT, {subject: 's', htmlBody: '<p>Use {{name}} here</p>'});
-    assert.equal(last('sendEmail').args[0].htmlBody, '<p>Use {{name}} here</p>');
+    await outlook.sendEmail(ACCOUNT, {subject: 's', htmlBody: ''});
+    assert.equal(last('sendEmail').args[0].htmlBody, '');
+});
+
+test('a body of its own keeps a {{…}} it holds as text, all but the signature it is given', async () => {
+    const {outlook, last} = setup({readSignatureHtml: () => SIGNATURE_FILE});
+    const htmlBody = '<p>Use {{name}} here</p><p>{{SIGNATURE}}</p>';
+    await outlook.sendEmail(ACCOUNT, {subject: 's', htmlBody});
+    assert.equal(last('sendEmail').args[0].htmlBody, htmlBody);
+    const signed = '<p>Use {{name}} here</p><p><b>Jo</b></p>';
+    await outlook.sendEmail(ACCOUNT, {subject: 's', htmlBody, signatureName: 'Work'});
+    assert.equal(last('sendEmail').args[0].htmlBody, signed);
+    await outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, {htmlBody, signatureName: 'Work'});
+    assert.equal(last('replyToEmail').args[0].html, signed);
 });
 
 test('replyToEmail puts a signature with no placeholder below the new text', async () => {
@@ -443,48 +460,15 @@ test('replyToEmail puts a signature with no placeholder below the new text', asy
 });
 
 test('replyToEmail composes a template section, placeholders and signature before the backend sees it', async () => {
-    const template = [
-        '<html><body>',
-        '<p>Hello,</p>',
-        '<p>[[YES]]Accepted.[[/YES]]</p>',
-        '<p>[[NO]]Declined.[[/NO]]</p>',
-        '<p>{{NOTE}}</p>',
-        '<p>{{SIGNATURE}}</p>',
-        '</body></html>',
-    ].join('');
-    const {outlook, last, calls} = setup({
-        readTemplateEmails: request => ({
-            folderFound: true,
-            folderPath: '\\\\me\\Templates',
-            templates: [{
-                entryId: 'T1',
-                subject: 'Reply',
-                htmlBody: template,
-                bodyPreview: '',
-                sections: ['YES', 'NO'],
-                placeholders: ['NOTE', 'SIGNATURE'],
-                lastModified: ''
-            }],
-            availableFolders: [],
-            request,
-        }),
-        readSignatureHtml: () => '<html><body><b>Jo</b></body></html>',
+    const {outlook, last} = setup({
+        listTemplates: oneTemplate(SECTIONED_TEMPLATE),
+        readSignatureHtml: () => SIGNATURE_FILE,
     });
     await outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, {
-        templateSubject: 'Reply',
-        templateSection: 'yes',
-        templatePlaceholders: {NOTE: 'See you.'},
+        template: {subject: 'Notice', section: 'yes', placeholders: {NOTE: 'See you.'}},
         signatureName: 'Work',
         replyAll: true,
         as: 'draft',
-    });
-    const templateRead = calls.find(call => call.name === 'readTemplateEmails').args[0];
-    assert.deepEqual(templateRead, {
-        account: ACCOUNT,
-        folder: 'Templates',
-        limit: 50,
-        includeBody: true,
-        subject: 'Reply'
     });
     const [request] = last('replyToEmail').args;
     assert.match(request.html, /Accepted\./);
@@ -519,12 +503,6 @@ test("replyToEmail hands back the backend's draft id", async () => {
     const base = {htmlBody: '<p>b</p>'};
     assert.equal((await outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, {...base, as: 'draft'})).draftEntryId, 'D1');
     assert.equal((await outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, {...base, as: 'send'})).draftEntryId, '');
-});
-
-test('replyToEmail needs a body or a template', async () => {
-    const {outlook, calls} = setup();
-    await rejectsWith(outlook.replyToEmail(ACCOUNT, {entryId: 'E1'}, {}), 'INVALID_REQUEST');
-    assert.equal(calls.length, 0);
 });
 
 // ── Batches ──────────────────────────────────────────────────────────────
@@ -591,9 +569,9 @@ test('deleteEmails deletes for real only when asked', async () => {
 test('listDrafts asks for every draft, whole, unless told otherwise', async () => {
     const {outlook, last} = setup();
     await outlook.listDrafts(ACCOUNT);
-    assert.deepEqual(last('listDrafts').args[0], {account: ACCOUNT, limit: undefined, includeBody: true});
-    await outlook.listDrafts(ACCOUNT, {limit: 5, includeBody: false});
-    assert.deepEqual(last('listDrafts').args[0], {account: ACCOUNT, limit: 5, includeBody: false});
+    assert.deepEqual(last('listDrafts').args[0], {account: ACCOUNT, includeBody: true});
+    await outlook.listDrafts(ACCOUNT, {includeBody: false});
+    assert.deepEqual(last('listDrafts').args[0], {account: ACCOUNT, includeBody: false});
 });
 
 // ── Attachments ──────────────────────────────────────────────────────────
@@ -634,21 +612,13 @@ test('a named destination is created and resolved to an absolute path', async ()
 
 // ── Templates ────────────────────────────────────────────────────────────
 
-test('template operations apply their defaults', async () => {
+test('templates are listed by mailbox, or by subject too, and saved under a trimmed one', async () => {
     const {outlook, last} = setup();
-    await outlook.readTemplateEmails(ACCOUNT);
-    assert.deepEqual(last('readTemplateEmails').args[0], {
-        account: ACCOUNT,
-        folder: 'Templates',
-        limit: 20,
-        includeBody: true,
-        subject: undefined
-    });
-    await outlook.saveTemplateEmail(ACCOUNT, {subject: ' Reply ', htmlBody: '<p>x</p>'});
-    assert.deepEqual(last('saveTemplateEmail').args[0], {
-        account: ACCOUNT,
-        folder: 'Templates',
-        subject: 'Reply',
-        htmlBody: '<p>x</p>'
-    });
+    await outlook.listTemplates(ACCOUNT);
+    assert.deepEqual(last('listTemplates').args[0], {account: ACCOUNT, subject: undefined});
+    await outlook.listTemplates(ACCOUNT, ' Reply ');
+    assert.deepEqual(last('listTemplates').args[0], {account: ACCOUNT, subject: 'Reply'});
+    await rejectsWith(outlook.listTemplates(ACCOUNT, {subject: 'Reply'}), 'INVALID_REQUEST');
+    await outlook.saveTemplate(ACCOUNT, {subject: ' Reply ', htmlBody: '<p>x</p>'});
+    assert.deepEqual(last('saveTemplate').args[0], {account: ACCOUNT, subject: 'Reply', htmlBody: '<p>x</p>'});
 });

@@ -217,7 +217,7 @@ export async function listDrafts(access: GmailAccess, request: ListDraftsRequest
     const folderPath = (await readFolders(session)).children.find(f => f.rootId === FolderId.Drafts)!.path;
     const ids = await listDraftIds(session);
     const whole = request.includeBody;
-    const rows = await session.map(ids.slice(0, request.limit), async ({ id }): Promise<RawDraft | null> => {
+    const rows = await session.map(ids, async ({ id }): Promise<RawDraft | null> => {
         let message: GmailMessage | undefined;
         try {
             ({ message } = await session.get<GmailDraft>(

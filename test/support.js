@@ -39,8 +39,8 @@ const BACKEND_DEFAULTS = {
     readSentRecipientGroups: () => [],
     listSignatures: () => [],
     readSignatureHtml: () => '',
-    readTemplateEmails: () => ({folderFound: true, folderPath: '', templates: [], availableFolders: []}),
-    saveTemplateEmail: () => ({folderPath: '', folderCreated: false}),
+    listTemplates: () => [],
+    saveTemplate: () => ({folderPath: '', folderCreated: false}),
 };
 
 /**
