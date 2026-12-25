@@ -378,7 +378,7 @@ export interface OutlookBridge {
         },
     ): Promise<MoveEmailsResult>;
 
-    /** Delete mail into Deleted Items. Mail in any other mailbox is refused. */
+    /** Delete mail into Deleted Items, where what is already there stays. Mail in any other mailbox is refused. */
     deleteEmails(
         emailAccount: string,
         entryIds: readonly string[],

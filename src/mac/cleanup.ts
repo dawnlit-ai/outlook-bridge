@@ -8,13 +8,15 @@ import {
     ownMailGuardSnippet,
     partitionMessageIds,
     resolveMacAccount,
+    rootFolderSnippet,
 } from './scripts';
 import type { DeleteEmailsRequest } from '../backend';
 import type { DeletedEmail, DeleteEmailsResult } from '../types';
 
 /**
  * A message id resolves against the whole application, so one that leads outside this
- * account is refused.
+ * account is refused. What is in Deleted Items already is left there: deleting it again
+ * could only erase it.
  */
 export async function deleteEmails(request: DeleteEmailsRequest): Promise<DeleteEmailsResult> {
     const { valid, invalid: failed } = partitionMessageIds(request.entryIds);
@@ -24,6 +26,11 @@ export async function deleteEmails(request: DeleteEmailsRequest): Promise<Delete
         const raw = await runOsaScript(`tell application "Microsoft Outlook"
 ${accountLookupSnippet(acct)}
 ${accountRootIdSnippet(acct)}
+    set trashName to missing value
+    try
+${rootFolderSnippet(acct, 'deleted items', 'trashFolder')}
+        set trashName to (name of trashFolder) as string
+    end try
     set out to ""
     repeat with theId in ${asIdList(valid)}
         set subj to ""
@@ -42,7 +49,8 @@ ${messageByIdSnippet('            ')}
 ${folderChainSnippet('            ')}
 ${ownMailGuardSnippet(request.account, 'delete', '            ')}
             set pathText to my sanitizeList(my reverseList(chainNames))
-            if not ${asBool(request.dryRun)} then delete theMsg
+            set inTrash to (chainNames is not {} and item -1 of chainNames is trashName)
+            if not ${asBool(request.dryRun)} and not inTrash then delete theMsg
             set out to out & ${asRow(['(theId as string)', 'subj', 'pathText', '"ok"', '""'])}
         on error errText
             set out to out & ${asRow(['(theId as string)', 'subj', 'pathText', '"failed"', 'errText'])}

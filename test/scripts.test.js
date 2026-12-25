@@ -82,10 +82,12 @@ test('a Windows delete refuses an id that resolved outside the account, before a
     assert.ok(guard < script.indexOf('$it.Delete()'), 'and before the delete');
 });
 
-test('a Windows dry run deletes nothing', async () => {
+test('a Windows dry run deletes nothing, and a real one leaves what is already in Deleted Items, which Outlook would erase', async () => {
     const script = await windowsScript(outlook => outlook.deleteEmails('a@x.com', ['AB'], {dryRun: true}));
     assert.match(script, /\$dryRun = \$true/);
-    assert.match(script, /if \(-not \$dryRun\) \{ \$it\.Delete\(\) \}/);
+    assert.match(script, /\$trashId = \[string\]\$store\.GetDefaultFolder\(3\)\.EntryID/);
+    assert.match(script, /if \(-not \$dryRun -and -not \(Test-InTrash \$parent\)\) \{ \$it\.Delete\(\) \}/);
+    assert.equal(script.split('.Delete()').length, 2, 'nowhere else');
 });
 
 test('a Windows template body loses its embedded images whatever their case, as on macOS', async () => {

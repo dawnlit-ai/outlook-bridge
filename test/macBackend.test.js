@@ -536,6 +536,17 @@ test('a delete or a move refuses mail it cannot show to be the account\'s, befor
     }
 });
 
+test('a delete leaves what is already in Deleted Items, where it could only be erased', async () => {
+    const {
+        scripts: [script],
+        error
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.deleteEmails(ACCOUNT, ['1263']), ['']);
+    if (error) throw error;
+    assert.match(script, /set trashName to \(name of trashFolder\) as string/);
+    assert.match(script, /if not false and not inTrash then delete theMsg/);
+    assert.equal(script.split('delete theMsg').length, 2, 'nowhere else');
+});
+
 test('a mailbox with no account object is vouched for by the root folder the profile names', async () => {
     const profiled = {emailAccount: ACCOUNT, folderIds: {'inbox': 148, 'sent items': 149, 'root folder': 142}};
     await withProfile([profiled], null, async () => {
