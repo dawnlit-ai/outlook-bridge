@@ -7,10 +7,10 @@ const {OutlookError, parseGoogleClient} = require('../dist/index.js');
 const {createGmailSignIn} = require('../dist/gmail/signIn.js');
 
 const SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
-const visit = url => new Promise((resolve, reject) => http.get(url, res => {
+const visit = url => new Promise((resolve, reject) => http.get(url, {timeout: 5_000}, res => {
     let body = '';
     res.on('data', d => body += d).on('end', () => resolve({status: res.statusCode, body}));
-}).on('error', reject));
+}).on('error', reject).on('timeout', () => reject(new Error(`no answer to ${url}`))));
 
 /** A sign-in whose browser comes back at once, as `email`, and the requests it made. */
 function setup(t, {email = 'me@example.com', scope = `openid email ${SCOPE}`, records = [], browse, token} = {}) {
@@ -86,11 +86,13 @@ test('only the browser that was sent can finish a sign-in, and it can be called 
         browse: async url => {
             const back = url.searchParams.get('redirect_uri');
             statuses.push((await visit(`${back}/?state=someone-elses&code=x`)).status, (await visit(`${back}/favicon.ico`)).status);
+            // Not a URL at all.
+            statuses.push((await visit(`${back}//`)).status);
             google.cancelSignIn();
         },
     });
     await assert.rejects(google.signIn(), /cancelled/);
-    assert.deepEqual([statuses, state.records], [[404, 404], []]);
+    assert.deepEqual([statuses, state.records], [[404, 404, 404], []]);
 });
 
 test('a sign-in Google says is over is forgotten; one it only could not answer for is kept', async t => {

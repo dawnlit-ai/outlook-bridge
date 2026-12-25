@@ -22,7 +22,6 @@ import {
 } from './scripts';
 import {
     EMBEDDED_IMAGE_SOURCE,
-    MAX_TEMPLATE_HTML,
     noTemplateFolder,
     TEMPLATE_FOLDER,
     TEMPLATE_SEARCH_DEPTH,
@@ -99,9 +98,7 @@ end tell`, 'standard')).map(record => {
         return [field(parts, 0), field(parts, 1)] as const;
     }));
     return chosen.map(({ entryId, subject, lastModified }) => {
-        const htmlBody = (bodies.get(entryId) ?? '')
-            .replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '')
-            .slice(0, MAX_TEMPLATE_HTML);
+        const htmlBody = (bodies.get(entryId) ?? '').replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '');
         return { entryId, subject, htmlBody, ...findTemplateMarkers(htmlBody), lastModified };
     });
 }

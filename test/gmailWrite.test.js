@@ -297,6 +297,29 @@ test('a reply stays in its thread, quotes the original with its pictures, and an
     assert.ok(email.includes('Content-ID: <logo@x>'));
 });
 
+test('mail sent to undisclosed recipients can be answered to all, and a report on it counts only real ones', async t => {
+    const headers = {To: 'undisclosed-recipients:;'};
+    const blast = mail({headers});
+    const {account, bridge} = setup(t, {
+        messages: [
+            blast, mail({subject: 'Undeliverable', text: 'Failed: bad@example.com'}),
+            mail({subject: 'Offer', labels: ['SENT'], headers: {...headers, Bcc: 'bad@example.com'}}),
+        ]
+    });
+    const {to} = await bridge.replyToEmail(account, {entryId: blast.id}, {htmlBody: 'x', replyAll: true, as: 'draft'});
+    assert.equal(to, 'jo@example.com');
+    const {sends: [send]} = await bridge.readBounceReport(account);
+    assert.deepEqual([send.recipients, send.allFailed], [['bad@example.com'], true]);
+});
+
+test('an email whose sender has no address is refused an answer, not answered to those it went to', async t => {
+    const nameless = mail({headers: {From: 'MAILER-DAEMON', To: 'me@example.com, bo@example.com'}});
+    const {account, bridge, posts} = setup(t, {messages: [nameless]});
+    await assert.rejects(bridge.replyToEmail(account, {entryId: nameless.id}, {htmlBody: 'x', as: 'send'}),
+        error => error.code === 'INVALID_REQUEST' && /'MAILER-DAEMON' is not an email address/.test(error.message));
+    assert.equal(posts().length, 0);
+});
+
 test('quoting an email that never closes what it opens takes no longer than another its size', async t => {
     const original = mail({html: '<body>'.repeat(30_000) + '<style '.repeat(30_000)});
     const {account, bridge} = setup(t, {messages: [original]});

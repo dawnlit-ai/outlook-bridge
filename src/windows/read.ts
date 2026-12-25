@@ -3,6 +3,7 @@ import {
     accountScript,
     BODY_B64_PS,
     cutoffScript,
+    IGNORE_CASE_PS,
     itemLookupScript,
     itemsSinceScript,
     mailScopeScript,
@@ -223,7 +224,7 @@ for ($fx = 0; $fx -lt $folders.Count; $fx++) {
         $seen[$entryId] = $true
         $subject = ''
         try { $subject = ([string]$item.Subject).Trim() } catch {}
-        if ($subjectLike -and (-not $subject -or $subject -notmatch $subjectLike)) { continue }
+        if ($subjectLike -and (-not $subject -or -not [regex]::IsMatch($subject, $subjectLike, ${IGNORE_CASE_PS}))) { continue }
         $received = $null
         try { $received = $item.ReceivedTime } catch {}
         if ($received -ne $null -and $received -lt $cutoff) { continue }

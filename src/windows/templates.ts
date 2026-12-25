@@ -1,9 +1,8 @@
 import { psInt, psString, runPowerShellJson, scriptInput } from './run';
-import { accountScript, DELIVERY_STORE_PS, FIND_FOLDER_PS, stampPs } from './scripts';
+import { accountScript, DELIVERY_STORE_PS, FIND_FOLDER_PS, IGNORE_CASE_PS, stampPs } from './scripts';
 import { bool, record, str, toArray } from './json';
 import {
     EMBEDDED_IMAGE_SOURCE,
-    MAX_TEMPLATE_HTML,
     noTemplateFolder,
     TEMPLATE_FOLDER,
     TEMPLATE_SEARCH_DEPTH,
@@ -30,7 +29,6 @@ if ($folder -eq $null) {
     throw "${failureTag('NOT_FOUND', 'folder')}${noTemplateFolder('$target')}$($names -join ', ')"
 }
 $wanted = ${psString(request.subject ?? '')}
-$maxHtml = ${psInt(MAX_TEMPLATE_HTML)}
 $items = $folder.Items
 $items.Sort('[LastModificationTime]', $true)
 $rows = @()
@@ -47,8 +45,7 @@ for ($i = 1; $i -le $count; $i++) {
     if ($wanted -and $subject -ine $wanted) { continue }
     $html = ''
     try { $html = [string]$item.HTMLBody } catch {}
-    $html = [regex]::Replace($html, ${psString(EMBEDDED_IMAGE_SOURCE)}, '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    if ($html.Length -gt $maxHtml) { $html = $html.Substring(0, $maxHtml) }
+    $html = [regex]::Replace($html, ${psString(EMBEDDED_IMAGE_SOURCE)}, '', ${IGNORE_CASE_PS})
     $modified = ''
     try { $modified = ${stampPs('$item.LastModificationTime')} } catch {}
     $rows += [PSCustomObject]@{

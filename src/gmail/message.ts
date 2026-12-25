@@ -57,6 +57,11 @@ export function header(part: GmailPart | undefined, name: string): string {
     return decodeWords(rawHeader(part, name));
 }
 
+/** Each recipient in a header that has an address: `undisclosed-recipients:;` stands for none. */
+export function peopleIn(part: GmailPart | undefined, name: string): string[] {
+    return recipientList(rawHeader(part, name), name).filter(entry => entry.includes('@'));
+}
+
 /** With no name it goes by the address, as in Outlook. */
 function person(entry: string): { name: string; address: string } {
     // Taken apart before it's decoded: a decoded name can hold a comma or a bracket.

@@ -455,10 +455,10 @@ test('the Move dialog is named the way it lists a folder: its name, then the mai
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('false', '')]);
     if (error) throw error;
     const [script] = scripts;
-    const label = script.slice(script.indexOf('set scopeId to id of scopeFolder'), script.indexOf('set movedCount to 0'));
+    const label = script.slice(script.indexOf('set scopeId to id of scopeFolder'), script.indexOf('set movedIds to {}'));
     assert.match(label, /set theFolder to scopeFolder/, 'the chain walked is the destination\'s');
     assert.match(label, /set scopeLeaf to item 1 of chainNames\s+set scopeLabel to scopeLeaf & ", " & "someone@example\.com"/);
     // Nearest first, so added from the end: "Archive, someone@example.com/Inbox".
@@ -469,7 +469,7 @@ test('the Move dialog is pressed only when its search shows the one folder, and 
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('false', '')]);
     if (error) throw error;
     const [script] = scripts;
     const handler = script.slice(script.indexOf('on fileThroughMoveDialog('), script.indexOf('end fileThroughMoveDialog'));
@@ -496,7 +496,7 @@ test('the Move dialog says which privacy setting macOS wants, in plain ASCII', a
     const {
         scripts,
         error
-    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('1', 'false')]);
+    } = await captureScripts(macRun, ['runOsaScript'], () => outlook.moveEmails(ACCOUNT, ['1263'], 'Archive'), [row('false', '')]);
     if (error) throw error;
     const [script] = scripts;
     assert.match(script, /if not \(UI elements enabled\) then error number -25211/, 'asked before Outlook is touched');
@@ -810,6 +810,12 @@ test('listTemplates gives every template, newest first, without its embedded ima
     } = await captureScripts(macRun, ['runOsaScript'], () => outlook.listTemplates(ACCOUNT, 'rate REPLY'), [index]);
     if (error) throw error;
     assert.match(scripts[1], /repeat with theId in \{10\}/, 'only the body of the one asked for is read');
+});
+
+test('a template is given whole, however long', async () => {
+    const html = `<p>${'x'.repeat(300_000)}</p><p>The end</p>`;
+    const [template] = await decode(() => outlook.listTemplates(ACCOUNT), [row('10', 'Long', '2026-08-01 09:30'), row('10', html)]);
+    assert.equal(template.htmlBody, html);
 });
 
 test('replyToEmail reports the addresses the reply actually resolved to', async () => {

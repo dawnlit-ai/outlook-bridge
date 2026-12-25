@@ -210,6 +210,19 @@ test('locateEmail narrows the search of the mailbox named, and prefers the exact
     assert.ok(searched.daysBack >= 2);
 });
 
+test('locateEmail gives the newest of several that agree equally, whatever order the folders were walked in', async () => {
+    const reply = (entryId, receivedTime) => match({
+        entryId,
+        receivedTime,
+        subject: 'RE: Offer',
+        senderEmail: 'jo@x.com'
+    });
+    const {outlook} = setup({
+        searchInbox: () => [reply('MID', '2026-09-02 10:00'), reply('NEW', '2026-09-09 10:00'), reply('OLD', '2026-09-01 10:00')],
+    });
+    assert.equal((await outlook.locateEmail(ACCOUNT, {subject: 'Offer', sender: 'jo@x.com'})).entryId, 'NEW');
+});
+
 test('locateEmail returns null rather than an email that disagrees on any field', async () => {
     const {outlook} = setup({
         searchInbox: () => [match({

@@ -25,6 +25,7 @@ import {
     type GmailPart,
     header,
     inlineParts,
+    peopleIn,
     rawHeader,
     recipientsOf,
     senderOf,
@@ -146,7 +147,7 @@ export async function replyToEmail(access: GmailAccess, request: ReplyRequest): 
         entryId: request.email.entryId,
         storeId: request.email.storeId ?? session.account,
     }, 'standard');
-    const people = (name: string): string[] => recipientList(rawHeader(message.payload, name), name);
+    const people = (name: string): string[] => peopleIn(message.payload, name);
     const addressOf = (entry: string): string => parseRecipient(entry).address.toLowerCase();
     const self = session.account.toLowerCase();
     const seen = new Set<string>();
@@ -155,8 +156,9 @@ export async function replyToEmail(access: GmailAccess, request: ReplyRequest): 
         return address !== self && !seen.has(address) && !!seen.add(address);
     });
 
-    // An answer to one's own email goes to whoever that went to, as in Gmail.
-    const author = people('reply-to').length > 0 ? people('reply-to') : people('from');
+    // An answer to one's own email goes to whoever that went to, as in Gmail. A sender with
+    // no address stays, to be refused: with none left, the email would pass for one's own.
+    const author = people('reply-to').length > 0 ? people('reply-to') : recipientList(rawHeader(message.payload, 'from'), 'from');
     const own = author.every(entry => addressOf(entry) === self);
     let to = others(own ? people('to') : request.replyAll ? [...author, ...people('to')] : author);
     if (to.length === 0) to = author;

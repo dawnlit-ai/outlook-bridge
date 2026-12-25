@@ -11,9 +11,6 @@ export function noTemplateFolder(account: string): string {
     return `There is no ${TEMPLATE_FOLDER} folder in ${account}. Top-level folders: `;
 }
 
-/** Cap on one template's HTML, so that a runaway one can't sink the call. */
-export const MAX_TEMPLATE_HTML = 100_000;
-
 /**
  * An embedded (cid:) image, removed from a template as it is read: it is an attachment of
  * the template item, and would show as broken anywhere else.

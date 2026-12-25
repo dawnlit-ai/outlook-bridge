@@ -102,10 +102,16 @@ if (-not $senderSmtp) { try { $senderSmtp = [string]$item.SenderEmailAddress } c
 /** `$bodyRaw` in base64, so that quotes, control characters and non-ASCII arrive intact. */
 export const BODY_B64_PS = '[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$bodyRaw))';
 
-/** A date as every result carries it, the same as macOS's `isoDate`. */
+/**
+ * A date as every result carries it, the same as macOS's `isoDate`. In the machine's own
+ * culture the year is 2569 in Thailand, and the time 14.05 in Finland.
+ */
 export function stampPs(dateExpression: string): string {
-    return `${dateExpression}.ToString('yyyy-MM-dd HH:mm')`;
+    return `${dateExpression}.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)`;
 }
+
+/** For a regex. PowerShell's own `-match` goes by the machine's culture, and in Turkish I isn't i. */
+export const IGNORE_CASE_PS = "[Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'";
 
 /**
  * Recursive, case-insensitive folder search by name, depth-capped so a huge tree can't

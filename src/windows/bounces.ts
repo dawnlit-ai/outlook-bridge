@@ -29,7 +29,7 @@ $daemonSelf = ${psArray(DAEMON_SELF_ADDRESSES)}
 $ndrPrefix = ${psString(NDR_MESSAGE_CLASS_PREFIX)}
 $addressPattern = ${psString(BODY_ADDRESS_PATTERN)}
 $maxFailed = ${psInt(MAX_FAILED_RECIPIENTS)}
-$accountLower = $target.ToLower()
+$accountLower = $target.ToLowerInvariant()
 function Get-Bounce($item) {
     $class = 0
     try { $class = [int]$item.Class } catch {}
@@ -44,15 +44,15 @@ function Get-Bounce($item) {
     try { $messageClass = [string]$item.MessageClass } catch {}
     $reason = ''
     if ($messageClass.StartsWith($ndrPrefix, [StringComparison]::OrdinalIgnoreCase)) { $reason = ${psString(BOUNCE_REASON.ndr)} }
-    if (-not $reason) { foreach ($d in $daemonAddresses) { if ($senderEmail.ToLower().Contains($d)) { $reason = ${psString(BOUNCE_REASON.daemon)}; break } } }
-    if (-not $reason) { foreach ($d in $daemonNames) { if ($senderName.ToLower().Contains($d)) { $reason = ${psString(BOUNCE_REASON.daemon)}; break } } }
-    if (-not $reason) { foreach ($p in $bouncePhrases) { if ($subject.ToLower().Contains($p)) { $reason = "${BOUNCE_REASON.subjectPhrase('$p')}"; break } } }
+    if (-not $reason) { foreach ($d in $daemonAddresses) { if ($senderEmail.ToLowerInvariant().Contains($d)) { $reason = ${psString(BOUNCE_REASON.daemon)}; break } } }
+    if (-not $reason) { foreach ($d in $daemonNames) { if ($senderName.ToLowerInvariant().Contains($d)) { $reason = ${psString(BOUNCE_REASON.daemon)}; break } } }
+    if (-not $reason) { foreach ($p in $bouncePhrases) { if ($subject.ToLowerInvariant().Contains($p)) { $reason = "${BOUNCE_REASON.subjectPhrase('$p')}"; break } } }
     if (-not $reason) { return $null }
     $failedRecipients = @()
     $body = ''
     try { $body = [string]$item.Body } catch {}
     foreach ($m in [regex]::Matches($body, $addressPattern)) {
-        $address = $m.Value.ToLower().TrimEnd('.')
+        $address = $m.Value.ToLowerInvariant().TrimEnd('.')
         if ($address -eq $accountLower) { continue }
         $isDaemon = $false
         foreach ($d in $daemonSelf) { if ($address.Contains($d)) { $isDaemon = $true; break } }
@@ -151,7 +151,7 @@ for ($i = 1; $i -le $count -and $rows.Count -lt $limit; $i++) {
             if ($address -notlike '*@*') {
                 try { $address = [string]$r.AddressEntry.GetExchangeUser().PrimarySmtpAddress } catch {}
             }
-            if ($address -like '*@*') { $addresses += $address.ToLower() }
+            if ($address -like '*@*') { $addresses += $address.ToLowerInvariant() }
         }
     } catch {}
     if ($addresses.Count -eq 0) { continue }

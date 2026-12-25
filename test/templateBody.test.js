@@ -70,6 +70,11 @@ test('composeTemplateBody refuses a placeholder the template lacks', () => {
     }), /has no \{\{NOPE\}\} placeholder/);
 });
 
+test('a placeholder is filled everywhere it appears', () => {
+    const out = composeTemplateBody('<p>Dear {{NAME}},</p><p>Thanks, {{<b>NA</b>ME}}.</p>', {placeholders: {NAME: 'Jo'}});
+    assert.equal(out, '<p>Dear Jo,</p><p>Thanks, Jo.</p>');
+});
+
 test('composeTemplateBody accepts a placeholder that lived in a dropped section', () => {
     const out = composeTemplateBody(TEMPLATE, {
         section: 'ACCEPT',
@@ -106,6 +111,14 @@ test('removeTokenLine takes out the table row a token sits in, and only that row
 test('removeTokenLine does not mistake a closed row before a paragraph for its line', () => {
     const html = '<table><tr><td>Keep</td></tr></table><p>Note: {Note}</p>';
     assert.equal(removeTokenLine(html, '{Note}'), '<table><tr><td>Keep</td></tr></table>');
+});
+
+test('a run of comments after a brace is looked past at once', () => {
+    // It takes a millisecond. When a comment could be matched in two ways, these took seconds.
+    const html = `<p>{${'<!-- a -->'.repeat(19)}x</p><p>{{<!-- b --><!-- c -->NAME}}</p>`;
+    const startedAt = performance.now();
+    assert.equal(replaceToken(html, '{{NAME}}', 'Jo'), html.replace(/\{\{.*\}\}/, 'Jo'));
+    assert.ok(performance.now() - startedAt < 1_000);
 });
 
 test('findTokens reports only the tokens the template actually uses', () => {

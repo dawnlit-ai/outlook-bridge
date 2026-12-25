@@ -44,7 +44,8 @@ const outlook = createOperations(macBackend);
 
 /** Every operation, with the canned output that walks it through all of its passes. */
 const CASES = {
-    getAccounts: {run: () => outlook.getAccounts()},
+    // With none found, it would go by whether macOS lets this machine's own profile be read.
+    getAccounts: {run: () => outlook.getAccounts(), responses: [ACCOUNT]},
     sendEmail: {
         run: () => outlook.sendEmail(ACCOUNT, {
             to: '"Doe, Jo" <a@example.com>, b@example.com',

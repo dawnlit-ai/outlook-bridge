@@ -341,8 +341,8 @@ export interface OutlookBridge {
 
     /**
      * Find an email again from what was kept about it, in the Inbox and its subfolders.
-     * Every field given has to agree: null rather than a guess. It comes without its
-     * text.
+     * Every field given has to agree: null rather than a guess. Of several that agree
+     * equally well, it is the newest. It comes without its text.
      */
     locateEmail(emailAccount: string, description: EmailDescription): Promise<Email | null>;
 

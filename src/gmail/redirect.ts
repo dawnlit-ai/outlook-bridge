@@ -36,8 +36,9 @@ export async function listenForRedirect(state: string, appName: string): Promise
     code.catch(() => undefined);
 
     const server = http.createServer((req, res) => {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-        if (url.pathname !== '/' || url.searchParams.get('state') !== state) {
+        // Null for a path that is no URL, such as `//`: thrown here, it would end the whole app.
+        const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
+        if (url?.pathname !== '/' || url.searchParams.get('state') !== state) {
             // The browser's own requests (a favicon), or a stale tab from an earlier sign-in.
             res.writeHead(404).end();
             return;

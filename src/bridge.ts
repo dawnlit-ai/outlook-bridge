@@ -61,6 +61,9 @@ function toEmail(raw: RawEmail): Email {
     };
 }
 
+/** For sorting: a backend answers folder by folder. The stamps sort as text. */
+const newestFirst = (a: RawEmail, b: RawEmail): number => b.receivedTime.localeCompare(a.receivedTime);
+
 function toDraft(raw: RawDraft): OutlookDraft {
     return { ...raw, ...splitQuotedOriginal(raw.body) };
 }
@@ -154,8 +157,7 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 includeFolders: searchFolders(o.includeFolders),
                 includeBody: flag(o.includeBody, 'includeBody', true),
             });
-            // A backend answers folder by folder; the stamps sort as text.
-            return matches.map(toEmail).sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
+            return matches.sort(newestFirst).map(toEmail);
         },
 
         async readEmail(email) {
@@ -182,14 +184,15 @@ export function createOperations(backendOrNull: Backend | null): Operations {
                 receivedTime: optionalText(d.receivedTime, 'receivedTime'),
             };
             requireDescribed(wanted);
-            const found = bestMatch(wanted, await platform.searchInbox({
+            const matches = await platform.searchInbox({
                 account,
                 daysBack: Math.min(MAX_DAYS, daysBackFor(wanted.receivedTime, DEFAULTS.daysBack)),
                 subjectLike: subjectPrefilter(wanted.subject),
                 includeFolders: [],
                 // A match is judged without the text, the heavy part of a scan.
                 includeBody: false,
-            }));
+            });
+            const found = bestMatch(wanted, matches.sort(newestFirst));
             return found && toEmail(found);
         },
 

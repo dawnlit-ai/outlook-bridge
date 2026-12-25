@@ -90,6 +90,7 @@ function matchScore(wanted: WantedEmail, match: RawEmail): number {
     return (wantSubject ? 1 : 0) + (wanted.sender ? 2 : 0) + (sameMinute ? 3 : sameDay ? 1 : 0);
 }
 
+/** The first of any that match equally well. */
 export function bestMatch(wanted: WantedEmail, matches: readonly RawEmail[]): RawEmail | null {
     let best: RawEmail | null = null;
     let bestScore = 0;

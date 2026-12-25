@@ -17,9 +17,10 @@ const NAME = '[A-Za-z0-9_-]{1,40}';
 
 /**
  * What Word may put between two characters of a marker, even mid-word. So a marker is
- * matched character by character with this between, never as a literal string.
+ * matched character by character with this between, never as a literal string. Each comment
+ * can match in one way only, or a run of them would take exponential time.
  */
-const GAP = '(?:<!--[\\s\\S]*?-->|<[^>]*>|&nbsp;|&#160;|\\s)*';
+const GAP = '(?:<!--(?:(?!-->)[\\s\\S])*-->|<(?!!--)[^>]*>|&nbsp;|&#160;|\\s)*';
 
 /** Block elements a marker can sit alone inside; the whole block goes when it does. */
 const BLOCK_TAGS = ['p', 'div', 'li'];
@@ -271,9 +272,8 @@ export function composeTemplateBody(html: string, options: ComposeOptions = {}):
                 + ' It may have been removed when the template was last edited.',
             );
         }
-        const m = markerRegex(`{{${key}}}`).exec(out);
         // In the template but not in `out`: it was in a dropped section, which is no error.
-        if (m) out = out.slice(0, m.index) + (value ?? '') + out.slice(m.index + m[0].length);
+        out = replaceToken(out, `{{${key}}}`, value);
     }
 
     const leftover = markerTokens(out);

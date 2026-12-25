@@ -2,10 +2,9 @@
 import { hasCode, OutlookError } from '../errors';
 import { FolderId, MAILBOX_ROOT } from '../mail';
 import { bounceReason, DSN_HEADER_MARKERS, failedRecipients } from '../shared/bounceRules';
-import { parseRecipient, recipientList } from '../shared/args';
+import { parseRecipient } from '../shared/args';
 import {
     EMBEDDED_IMAGE_SOURCE,
-    MAX_TEMPLATE_HTML,
     noTemplateFolder,
     TEMPLATE_FOLDER,
     TEMPLATE_SEARCH_DEPTH
@@ -32,7 +31,7 @@ import type {
 import { type GmailAccess, type GmailSession, isCutOff, QUOTA_COST } from './client';
 import { composeMessage } from './compose';
 import { childNamed, findFolder, folderOf, type GmailFolder, readFolders, searchBelow } from './labels';
-import { bodyHtml, bodyText, type GmailMessage, header, rawHeader, senderOf, stamp } from './message';
+import { bodyHtml, bodyText, type GmailMessage, header, peopleIn, rawHeader, senderOf, stamp } from './message';
 import { DAY_MS, fetchAll, getFull, listIds, MESSAGE_ID, openSession } from './read';
 import { readSendAs } from './send';
 
@@ -187,7 +186,7 @@ export async function listTemplates(access: GmailAccess, request: ListTemplatesR
         .map(({ message }) => message)
         .sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
     return found.map(message => {
-        const htmlBody = bodyHtml(message).replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '').slice(0, MAX_TEMPLATE_HTML);
+        const htmlBody = bodyHtml(message).replace(new RegExp(EMBEDDED_IMAGE_SOURCE, 'gi'), '');
         return {
             entryId: message.id,
             subject: header(message.payload, 'subject'),
@@ -292,7 +291,7 @@ export async function readSentRecipientGroups(access: GmailAccess, request: Sent
         subject: header(message.payload, 'subject'),
         sentOn: stamp(message),
         recipients: [...new Set(['to', 'cc', 'bcc']
-            .flatMap(name => recipientList(rawHeader(message.payload, name), name))
+            .flatMap(name => peopleIn(message.payload, name))
             .map(entry => parseRecipient(entry).address.toLowerCase()))],
     })).filter(group => group.recipients.length > 0);
 }

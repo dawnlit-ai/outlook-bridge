@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 
-const {accountScript, itemLookupScript, mailScopeScript} = require('../dist/windows/scripts.js');
+const {accountScript, IGNORE_CASE_PS, itemLookupScript, mailScopeScript} = require('../dist/windows/scripts.js');
 const {buildScript, psEscape, psInt} = require('../dist/windows/run.js');
 const {mailFolderRef} = require('../dist/mail.js');
 const {errorFromTaggedMessage} = require('../dist/errors.js');
@@ -90,7 +90,8 @@ test('a Windows dry run deletes nothing', async () => {
 
 test('a Windows template body loses its embedded images whatever their case, as on macOS', async () => {
     const script = await windowsScript(outlook => outlook.listTemplates('a@x.com'));
-    assert.ok(script.includes(`[regex]::Replace($html, '${EMBEDDED_IMAGE_SOURCE}', '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)`));
+    assert.ok(script.includes(`[regex]::Replace($html, '${EMBEDDED_IMAGE_SOURCE}', '', ${IGNORE_CASE_PS})`));
+    assert.doesNotMatch(script, /Substring/, 'and nothing else, however long');
 });
 
 test('a bare well-known root needs no walk', () => {

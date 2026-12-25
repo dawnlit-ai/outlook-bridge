@@ -10,6 +10,7 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 
 const run = require('../dist/windows/run.js');
+const {IGNORE_CASE_PS, stampPs} = require('../dist/windows/scripts.js');
 const {windowsBackend} = require('../dist/windows/index.js');
 const {createOperations} = require('../dist/bridge.js');
 const {captureScripts, tempDir, tempFileWith} = require('./support.js');
@@ -68,6 +69,14 @@ function probeCases() {
     };
 }
 
+function runFile(file) {
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+    });
+}
+
 /**
  * Parse every script in one PowerShell process, for its errors, its expandable strings
  * and the values of its single-quoted ones.
@@ -101,12 +110,7 @@ foreach ($file in $files) {
 }
 ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
 `, 'utf8');
-        const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', parser], {
-            encoding: 'utf8',
-            maxBuffer: 64 * 1024 * 1024,
-            windowsHide: true,
-        });
-        return JSON.parse(output);
+        return JSON.parse(runFile(parser));
     } finally {
         fs.rmSync(dir, {recursive: true, force: true});
     }
@@ -142,7 +146,32 @@ test('the probe round-trips through psString exactly', {skip}, () => {
     assert.deepEqual(result.literals, [PROBE]);
 });
 
+test('a time is written and a subject matched the same, whatever the machine\'s regional settings', {skip}, () => {
+    // Finland writes 14.05, Thailand counts from another year, and Turkish has a dotless i.
+    const file = path.join(tempDir(), 'cultures.ps1');
+    fs.writeFileSync(file, `foreach ($name in 'en-US', 'fi-FI', 'th-TH', 'tr-TR') {
+    [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($name)
+    $at = [DateTime]'2026-12-25T14:05:00'
+    ${stampPs('$at')} + ' ' + [regex]::IsMatch('INVOICE 42', '^invoice.*$', ${IGNORE_CASE_PS})
+}`);
+    assert.deepEqual(runFile(file).trim().split(/\r?\n/), Array(4).fill('2026-12-25 14:05 True'));
+});
+
 // Nothing below needs PowerShell, so it runs everywhere.
+
+test('no script goes by the machine\'s regional settings, but to filter by date as Outlook reads one', async () => {
+    const outlook = createOperations(windowsBackend);
+    const all = await captureScripts(run, ['runPowerShellJson'], async () => {
+        await outlook.searchInbox('me@x.com', {subjectLike: '*invoice*'});
+        await outlook.listEmails('me@x.com');
+        await outlook.listTemplates('me@x.com');
+        await outlook.readBounceReport('me@x.com');
+    });
+    if (all.error) throw all.error;
+    for (const script of all.scripts) {
+        assert.doesNotMatch(script, /\.ToString\('yyyy[^']*'\)|\.ToLower\(\)|\$subject -notmatch/);
+    }
+});
 
 test('a filed draft reports the EntryID Save() gave it; a sent or shown email reports none', async () => {
     const outlook = createOperations(windowsBackend);
@@ -191,6 +220,11 @@ test('a move reports each email\'s new EntryID, read off the item Move() returns
         'the new id is read off the item Move() returned',
     );
     assert.doesNotMatch(script, /\$it\.EntryID/, 'not off the item it was asked for by, whose id is stale');
+});
+
+test('an email already in the folder is left there, with its id', async () => {
+    const {scripts: [script]} = await decode(o => o.moveEmails('me@x.com', ['E1'], 'Archive'), [{}]);
+    assert.match(script, /\$newId = \$id\s+if \(-not \$parentId -or \$parentId -ne \$scopeId\) \{\s+\$filed = \$it\.Move\(\$scope\)/);
 });
 
 test('a draft batch reads back the count its script reports, for either verb', async () => {

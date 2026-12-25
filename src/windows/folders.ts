@@ -55,11 +55,15 @@ ConvertTo-Json -Depth 3 -InputObject @($rows)
     });
 }
 
-/** Moving rewrites an item's entry id: the new one is on the item Move() returns. */
+/**
+ * Moving rewrites an item's entry id: the new one is on the item Move() returns. One already
+ * in the folder isn't moved, and keeps its id.
+ */
 export async function moveEmails(request: MoveRequest): Promise<MoveEmailsResult> {
     const output = await runPowerShellJson(`${accountScript(request.account)}
 ${DELIVERY_STORE_PS}
 ${mailScopeScript(request.folder, request.folderLabel, request.createIfMissing)}
+$scopeId = [string]$scope.EntryID
 $movedEmails = @()
 $failed = @()
 foreach ($id in ${psArray(request.entryIds)}) {
@@ -67,9 +71,14 @@ foreach ($id in ${psArray(request.entryIds)}) {
     try {
         $it = $ns.GetItemFromID($id, $store.StoreID)
         try { $subject = [string]$it.Subject } catch {}
-        $filed = $it.Move($scope)
-        $newId = ''
-        try { $newId = [string]$filed.EntryID } catch {}
+        $parentId = ''
+        try { $parentId = [string]$it.Parent.EntryID } catch {}
+        $newId = $id
+        if (-not $parentId -or $parentId -ne $scopeId) {
+            $filed = $it.Move($scope)
+            $newId = ''
+            try { $newId = [string]$filed.EntryID } catch {}
+        }
         $movedEmails += [PSCustomObject]@{ entryId = $id; newEntryId = $newId }
     } catch {
         ${ITEM_FAILURE_PS}
